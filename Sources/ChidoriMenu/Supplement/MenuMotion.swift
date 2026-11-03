@@ -13,11 +13,12 @@ enum MenuMotion {
         static let dismissalDuration: TimeInterval = 0.12
         static let openingScale: CGFloat = 0.97
         static let openingOffset: CGFloat = -3
+        static let closingScale: CGFloat = 0.99
     #else
-        static let presentationDuration: TimeInterval = 0.3
-        static let dismissalDuration: TimeInterval = 0.18
-        static let openingScale: CGFloat = 0.92
-        static let openingOffset: CGFloat = -6
+        static let presentationDuration: TimeInterval = 0.38
+        static let dismissalDuration: TimeInterval = 0.26
+        static let openingScale: CGFloat = 0.88
+        static let closingScale: CGFloat = 0.9
     #endif
 
     static let stackDuration: TimeInterval = 0.22

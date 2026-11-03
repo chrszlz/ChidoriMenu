@@ -50,7 +50,8 @@ disabled, destructive, subtitle, submenu, and long-list specimens.
 
 Menus use compact spacing on Catalyst and larger rounded surfaces on iOS. Both
 include inset row highlights, leading state marks, thin section dividers, and
-untinted glass with a neutral backing. The example lets you compare Regular
+untinted glass. iOS uses the material's own adaptive contrast and refractive edge;
+Catalyst adds a neutral backing. The example lets you compare Regular
 Glass, Clear Glass, and Solid in light and dark appearances. Native AppKit menus
 may follow the Mac's system appearance rather than the example's UIKit override.
 
@@ -63,8 +64,9 @@ ChidoriMenuConfiguration.suggestedWidth = nil // automatic sizing (the default)
 
 Liquid Glass requires iOS / Mac Catalyst 26; older systems retain the solid
 background. Catalyst's active row color can be customized with `accentColor`.
-Opening and closing use short, restrained transitions; Reduce Motion uses a
-fade. Chidori retains its stacked submenu presentation. It does not reproduce
+On iOS, opening springs out from the trigger and closing settles toward it while
+the glass materializes or dissolves. Catalyst uses shorter, restrained transitions;
+Reduce Motion uses a stationary fade. Chidori retains its stacked submenu presentation. It does not reproduce
 the system menu's fluid lens distortion or AppKit's side-by-side submenus.
 
 ## What's New in 4.0.0

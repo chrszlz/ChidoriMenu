@@ -41,6 +41,7 @@ public final class ChidoriMenu: UIViewController {
     let backgroundView = UIView()
     let shadowView = UIView()
     private var glassEffectView: UIVisualEffectView?
+    private var glassEffect: UIVisualEffect?
     private var chromeContentView: UIView { glassEffectView?.contentView ?? backgroundView }
     let panGestureRecognizer: UIPanGestureRecognizer = .init()
 
@@ -533,11 +534,15 @@ public final class ChidoriMenu: UIViewController {
     }
 
     func updateBackgroundMaterial(reduceTransparency: Bool) {
+        backgroundView.layer.masksToBounds = true
+        backgroundView.layer.borderWidth = 0.5
+        shadowView.layer.shadowOpacity = 1
         if reduceTransparency || !ChidoriMenuConfiguration.prefersLiquidGlass {
             // Reparent before removing the effect, preserving the table and its focus/state.
             backgroundView.addSubview(tableView)
             glassEffectView?.removeFromSuperview()
             glassEffectView = nil
+            glassEffect = nil
             let color: UIColor = reduceTransparency ? .systemBackground : ChidoriMenuConfiguration.backgroundColor
             backgroundView.backgroundColor = color
             shadowView.backgroundColor = color
@@ -558,17 +563,57 @@ public final class ChidoriMenu: UIViewController {
             effectView.layer.cornerRadius = MenuLayout.cornerRadius
             effectView.layer.cornerCurve = .continuous
             effectView.layer.masksToBounds = true
-            // Neutral backing restores the contrast of system menus without a colored tint.
+            #if !targetEnvironment(macCatalyst)
+                // Give the material its actual shape, rather than clipping a
+                // rectangular glass effect (and its refractive edge) afterward.
+                effectView.cornerConfiguration = .uniformCorners(radius: .fixed(Double(MenuLayout.cornerRadius)))
+                effectView.layer.masksToBounds = false
+                effectView.contentView.layer.cornerRadius = MenuLayout.cornerRadius
+                effectView.contentView.layer.cornerCurve = .continuous
+                effectView.contentView.clipsToBounds = true
+            #endif
+            // Catalyst retains its neutral backing; iOS uses the material's own contrast.
             effectView.contentView.backgroundColor = ChidoriMenuConfiguration.backgroundColor
                 .withAlphaComponent(MenuLayout.glassBackingOpacity)
             backgroundView.addSubview(effectView)
             glassEffectView = effectView
+            self.glassEffect = glassEffect
 
             shadowView.backgroundColor = .clear
             backgroundView.backgroundColor = .clear
         }
+        #if !targetEnvironment(macCatalyst)
+            if glassEffectView != nil {
+                backgroundView.layer.masksToBounds = false
+                backgroundView.layer.borderWidth = 0
+                // Glass already casts a shadow around its configured shape.
+                shadowView.layer.shadowOpacity = 0
+            }
+        #endif
         chromeContentView.addSubview(tableView)
         view.setNeedsLayout()
+    }
+
+    var animatesGlassMaterial: Bool {
+        #if targetEnvironment(macCatalyst)
+            false
+        #else
+            glassEffectView != nil && !UIAccessibility.isReduceMotionEnabled
+        #endif
+    }
+
+    /// Animate glass through its effect so UIKit can materialize its edges and backdrop.
+    /// Fading the whole ancestor instead flattens the material into a translucent card.
+    func setTransitionVisible(_ visible: Bool, animatingGlass: Bool) {
+        let alpha: CGFloat = visible ? 1 : 0
+        if animatingGlass, let glassEffectView {
+            view.alpha = 1
+            glassEffectView.effect = visible ? glassEffect : nil
+            tableView.alpha = alpha
+            shadowView.alpha = alpha
+        } else {
+            view.alpha = alpha
+        }
     }
 }
 

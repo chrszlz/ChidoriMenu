@@ -54,10 +54,6 @@ class ChidoriAnimationController: NSObject, ChidoriDelegateProtocol {
 
         switch type {
         case .presentation:
-            if let menu = transitionContext.viewController(
-                forKey: .to
-            ) as? ChidoriMenu { transitionContext.containerView.addSubview(menu.view) }
-
             if let presentingController = transitionContext.viewController(
                 forKey: .from
             ) { presentingController.view.tintAdjustmentMode = .dimmed }
@@ -76,12 +72,21 @@ class ChidoriAnimationController: NSObject, ChidoriDelegateProtocol {
         if let animator { return animator }
 
         let duration = transitionDuration(using: context)
-        let propertyAnimator = UIViewPropertyAnimator(duration: duration, curve: .easeOut)
+        let isPresenting = type == .presentation
+        let reducedMotion = UIAccessibility.isReduceMotionEnabled
+        let propertyAnimator: UIViewPropertyAnimator
+        #if targetEnvironment(macCatalyst)
+            propertyAnimator = UIViewPropertyAnimator(duration: duration, curve: .easeOut)
+        #else
+            if isPresenting && !reducedMotion {
+                propertyAnimator = UIViewPropertyAnimator(duration: duration, dampingRatio: 0.82)
+            } else {
+                propertyAnimator = UIViewPropertyAnimator(duration: duration, curve: .easeInOut)
+            }
+        #endif
 
         propertyAnimator.isInterruptible = true
         propertyAnimator.isUserInteractionEnabled = true
-
-        let isPresenting = type == .presentation
 
         guard let menu = (
             isPresenting
@@ -92,29 +97,39 @@ class ChidoriAnimationController: NSObject, ChidoriDelegateProtocol {
         }
 
         if isPresenting {
+            context.containerView.addSubview(menu.view)
             let finalFrame = context.finalFrame(for: menu)
             menu.view.frame = finalFrame
             menu.anchor(to: finalFrame)
+            menu.view.layoutIfNeeded()
         } else {
             menu.removeAnchor()
         }
 
-        // Keep travel independent of menu height. Long menus should not sweep
-        // across the screen, and dismissing a stacked menu must not reset its scale.
+        // Preserve stacked-menu scale. On iOS, expand from and settle toward
+        // the trigger, with bounded travel even for tall menus near screen edges.
         let restingTransform = menu.view.transform
-        let reducedMotion = UIAccessibility.isReduceMotionEnabled
-        let scale: CGFloat = isPresenting ? MenuMotion.openingScale : 0.99
-        let offset: CGFloat = isPresenting ? MenuMotion.openingOffset : 0
+        let scale = isPresenting ? MenuMotion.openingScale : MenuMotion.closingScale
+        let offset: CGPoint
+        #if targetEnvironment(macCatalyst)
+            offset = CGPoint(x: 0, y: isPresenting ? MenuMotion.openingOffset : 0)
+        #else
+            let anchor = context.containerView.convert(menu.anchorPoint, from: context.containerView.window)
+            let deltaX = max(-menu.view.bounds.width / 2, min(menu.view.bounds.width / 2, anchor.x - menu.view.center.x))
+            let deltaY = max(-menu.view.bounds.height / 2, min(menu.view.bounds.height / 2, anchor.y - menu.view.center.y))
+            offset = CGPoint(x: deltaX * (1 - scale), y: deltaY * (1 - scale))
+        #endif
         let collapsedTransform = reducedMotion ? restingTransform : CGAffineTransform(
-            translationX: 0, y: offset
+            translationX: offset.x, y: offset.y
         ).scaledBy(x: scale, y: scale).concatenating(restingTransform)
 
+        let animatingGlass = menu.animatesGlassMaterial
         menu.view.transform = isPresenting ? collapsedTransform : restingTransform
-        menu.view.alpha = isPresenting ? 0 : 1
+        menu.setTransitionVisible(!isPresenting, animatingGlass: animatingGlass)
 
         propertyAnimator.addAnimations {
             menu.view.transform = isPresenting ? restingTransform : collapsedTransform
-            menu.view.alpha = isPresenting ? 1 : 0
+            menu.setTransitionVisible(isPresenting, animatingGlass: animatingGlass)
         }
 
         propertyAnimator.addCompletion { _ in

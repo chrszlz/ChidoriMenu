@@ -37,7 +37,9 @@ enum MenuLayout {
         static let highlightInset: CGFloat = 8
         static let highlightRadius: CGFloat = 24
         static let minimumWidth: CGFloat = 250
-        static let glassBackingOpacity: CGFloat = 0.4
+        // Regular glass already supplies adaptive contrast. An extra fill hides
+        // its backdrop and makes the surface read as an opaque card on iOS.
+        static let glassBackingOpacity: CGFloat = 0
     #endif
 
     static let offsetY: CGFloat = 10
