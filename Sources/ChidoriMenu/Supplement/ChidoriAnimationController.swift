@@ -7,11 +7,7 @@
 
 import UIKit
 
-private typealias ChidoriDelegateProtocol = AnyObject
-    & UIViewControllerAnimatedTransitioning
-    & UIViewControllerInteractiveTransitioning
-
-class ChidoriAnimationController: NSObject, ChidoriDelegateProtocol {
+class ChidoriAnimationController: NSObject, MenuTransitionController {
     enum AnimationControllerType { case presentation, dismissal }
 
     let type: AnimationControllerType
@@ -133,6 +129,10 @@ class ChidoriAnimationController: NSObject, ChidoriDelegateProtocol {
         }
 
         propertyAnimator.addCompletion { _ in
+            if isPresenting != context.transitionWasCancelled {
+                menu.view.transform = restingTransform
+                menu.setTransitionVisible(true, animatingGlass: animatingGlass)
+            }
             context.completeTransition(!context.transitionWasCancelled)
             self.animator = nil
         }

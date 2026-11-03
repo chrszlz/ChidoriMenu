@@ -42,10 +42,11 @@ public final class ChidoriMenu: UIViewController {
     let shadowView = UIView()
     private var glassEffectView: UIVisualEffectView?
     private var glassEffect: UIVisualEffect?
+    private var swiftUIGlassController: UIViewController?
     private var chromeContentView: UIView { glassEffectView?.contentView ?? backgroundView }
     let panGestureRecognizer: UIPanGestureRecognizer = .init()
 
-    var transitionController: ChidoriAnimationController?
+    var transitionController: (any MenuTransitionController)?
     var resolvedWidth: CGFloat?
     private var externalGestureObservations: [NSKeyValueObservation] = []
     private var hasScheduledDismissalForExternalGesture = false
@@ -181,7 +182,7 @@ public final class ChidoriMenu: UIViewController {
             bottom: MenuLayout.cornerRadius,
             right: 0.0
         )
-        chromeContentView.addSubview(tableView)
+        if swiftUIGlassController == nil { chromeContentView.addSubview(tableView) }
 
         // Padding is part of the measured content so long menus still scroll correctly.
         tableView.tableHeaderView = UIView(frame: CGRect(x: 0, y: 0, width: 1, height: MenuLayout.outerPadding))
@@ -277,15 +278,19 @@ public final class ChidoriMenu: UIViewController {
 
         shadowView.frame = view.bounds
         backgroundView.frame = view.bounds
-        glassEffectView?.frame = backgroundView.bounds
-        let contentFrame = chromeContentView.bounds
         tableView.separatorStyle = .none
-        tableView.frame = .init(
-            x: contentFrame.minX,
-            y: contentFrame.minY,
-            width: contentFrame.width,
-            height: contentFrame.height
-        )
+        if let swiftUIGlassController {
+            swiftUIGlassController.view.frame = backgroundView.bounds
+            #if !targetEnvironment(macCatalyst)
+                if #available(iOS 26.0, *), let host = swiftUIGlassHost {
+                    host.updateLayout(size: view.bounds.size, anchor: view.convert(anchorPoint, from: view.window))
+                    host.view.layoutIfNeeded()
+                }
+            #endif
+        } else {
+            glassEffectView?.frame = backgroundView.bounds
+            tableView.frame = chromeContentView.bounds
+        }
 
         shadowView.layer.shadowPath = UIBezierPath(
             roundedRect: .init(
@@ -540,6 +545,15 @@ public final class ChidoriMenu: UIViewController {
         if reduceTransparency || !ChidoriMenuConfiguration.prefersLiquidGlass {
             // Reparent before removing the effect, preserving the table and its focus/state.
             backgroundView.addSubview(tableView)
+            if let swiftUIGlassController {
+                #if !targetEnvironment(macCatalyst)
+                    if #available(iOS 26.0, *) { swiftUIGlassHost?.finishPendingTransition() }
+                #endif
+                swiftUIGlassController.willMove(toParent: nil)
+                swiftUIGlassController.view.removeFromSuperview()
+                swiftUIGlassController.removeFromParent()
+                self.swiftUIGlassController = nil
+            }
             glassEffectView?.removeFromSuperview()
             glassEffectView = nil
             glassEffect = nil
@@ -549,6 +563,25 @@ public final class ChidoriMenu: UIViewController {
             view.setNeedsLayout()
             return
         }
+
+        #if !targetEnvironment(macCatalyst)
+            if #available(iOS 26.0, *) {
+                if swiftUIGlassController == nil {
+                    let host = MenuGlassHostingController(tableView: tableView)
+                    addChild(host)
+                    backgroundView.addSubview(host.view)
+                    host.didMove(toParent: self)
+                    swiftUIGlassController = host
+                }
+                backgroundView.backgroundColor = .clear
+                backgroundView.layer.masksToBounds = false
+                backgroundView.layer.borderWidth = 0
+                shadowView.backgroundColor = .clear
+                shadowView.layer.shadowOpacity = 0
+                view.setNeedsLayout()
+                return
+            }
+        #endif
 
         if #available(iOS 26.0, macCatalyst 26.0, *), glassEffectView == nil {
             let effectStyle: UIGlassEffect.Style = ChidoriMenuConfiguration.glassStyle == .clear ? .clear : .regular
@@ -563,15 +596,6 @@ public final class ChidoriMenu: UIViewController {
             effectView.layer.cornerRadius = MenuLayout.cornerRadius
             effectView.layer.cornerCurve = .continuous
             effectView.layer.masksToBounds = true
-            #if !targetEnvironment(macCatalyst)
-                // Give the material its actual shape, rather than clipping a
-                // rectangular glass effect (and its refractive edge) afterward.
-                effectView.cornerConfiguration = .uniformCorners(radius: .fixed(Double(MenuLayout.cornerRadius)))
-                effectView.layer.masksToBounds = false
-                effectView.contentView.layer.cornerRadius = MenuLayout.cornerRadius
-                effectView.contentView.layer.cornerCurve = .continuous
-                effectView.contentView.clipsToBounds = true
-            #endif
             // Catalyst retains its neutral backing; iOS uses the material's own contrast.
             effectView.contentView.backgroundColor = ChidoriMenuConfiguration.backgroundColor
                 .withAlphaComponent(MenuLayout.glassBackingOpacity)
@@ -582,24 +606,12 @@ public final class ChidoriMenu: UIViewController {
             shadowView.backgroundColor = .clear
             backgroundView.backgroundColor = .clear
         }
-        #if !targetEnvironment(macCatalyst)
-            if glassEffectView != nil {
-                backgroundView.layer.masksToBounds = false
-                backgroundView.layer.borderWidth = 0
-                // Glass already casts a shadow around its configured shape.
-                shadowView.layer.shadowOpacity = 0
-            }
-        #endif
         chromeContentView.addSubview(tableView)
         view.setNeedsLayout()
     }
 
     var animatesGlassMaterial: Bool {
-        #if targetEnvironment(macCatalyst)
-            false
-        #else
-            glassEffectView != nil && !UIAccessibility.isReduceMotionEnabled
-        #endif
+        glassEffectView != nil && !UIAccessibility.isReduceMotionEnabled
     }
 
     /// Animate glass through its effect so UIKit can materialize its edges and backdrop.
@@ -609,12 +621,23 @@ public final class ChidoriMenu: UIViewController {
         if animatingGlass, let glassEffectView {
             view.alpha = 1
             glassEffectView.effect = visible ? glassEffect : nil
+            glassEffectView.contentView.backgroundColor = ChidoriMenuConfiguration.backgroundColor
+                .withAlphaComponent(MenuLayout.glassBackingOpacity * alpha)
+            backgroundView.layer.borderColor = UIColor.label.withAlphaComponent(0.14 * alpha)
+                .resolvedColor(with: traitCollection).cgColor
             tableView.alpha = alpha
             shadowView.alpha = alpha
         } else {
             view.alpha = alpha
         }
     }
+
+    #if !targetEnvironment(macCatalyst)
+        @available(iOS 26.0, *)
+        var swiftUIGlassHost: MenuGlassHostingController? {
+            swiftUIGlassController as? MenuGlassHostingController
+        }
+    #endif
 }
 
 public extension UIViewController {

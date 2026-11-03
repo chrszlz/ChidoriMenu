@@ -13,6 +13,13 @@ extension ChidoriMenu: UIViewControllerTransitioningDelegate {
         presenting _: UIViewController,
         source _: UIViewController
     ) -> UIViewControllerAnimatedTransitioning? {
+        loadViewIfNeeded()
+        #if !targetEnvironment(macCatalyst)
+            if #available(iOS 26.0, *), swiftUIGlassHost != nil, !UIAccessibility.isReduceMotionEnabled {
+                transitionController = MenuGlassAnimationController(isPresenting: true)
+                return transitionController
+            }
+        #endif
         transitionController = ChidoriAnimationController(type: .presentation)
         return transitionController
     }
@@ -26,7 +33,12 @@ extension ChidoriMenu: UIViewControllerTransitioningDelegate {
     public func animationController(
         forDismissed _: UIViewController
     ) -> UIViewControllerAnimatedTransitioning? {
-        ChidoriAnimationController(type: .dismissal)
+        #if !targetEnvironment(macCatalyst)
+            if #available(iOS 26.0, *), swiftUIGlassHost != nil, !UIAccessibility.isReduceMotionEnabled {
+                return MenuGlassAnimationController(isPresenting: false)
+            }
+        #endif
+        return ChidoriAnimationController(type: .dismissal)
     }
 
     public func presentationController(

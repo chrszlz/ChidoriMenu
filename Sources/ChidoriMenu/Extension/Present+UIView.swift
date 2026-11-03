@@ -17,7 +17,7 @@ public extension UIView {
         controllerDidLoad: @escaping (UIViewController) -> Void = { _ in },
         controllerDidPresent: @escaping (UIViewController) -> Void = { _ in }
     ) -> ChidoriMenu? {
-        guard window != nil, let presenter = parentViewController,
+        guard window != nil, let presenter = menuPresentationController,
               presenter.presentedViewController == nil,
               !presenter.isBeingDismissed else { return nil }
         let chidoriMenu = ChidoriMenu(

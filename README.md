@@ -64,10 +64,16 @@ ChidoriMenuConfiguration.suggestedWidth = nil // automatic sizing (the default)
 
 Liquid Glass requires iOS / Mac Catalyst 26; older systems retain the solid
 background. Catalyst's active row color can be customized with `accentColor`.
-On iOS, opening springs out from the trigger and closing settles toward it while
-the glass materializes or dissolves. Catalyst uses shorter, restrained transitions;
-Reduce Motion uses a stationary fade. Chidori retains its stacked submenu presentation. It does not reproduce
-the system menu's fluid lens distortion or AppKit's side-by-side submenus.
+On iOS 26, a SwiftUI `GlassEffectContainer` hosts the existing UIKit table and uses
+`glassEffectTransition(.matchedGeometry)` with a short spring (250 ms, with a gently
+damped overshoot) to expand the glass and its content together from the presentation anchor.
+Closing contracts toward that anchor and dissolves the surface over 120 ms. The table,
+actions, deferred loading, reloads, keyboard handling, and scrolling remain owned
+by Chidori. UIKit waits for SwiftUI's full settling phase before completing the transition.
+Catalyst retains its shorter material transitions (180 ms opening, 120 ms closing).
+Reduce Motion uses a stationary fade, and Reduce Transparency restores the opaque
+UIKit background. Chidori retains its stacked submenu presentation; it does not
+provide AppKit's side-by-side submenus or promise identical native menu motion.
 
 ## What's New in 4.0.0
 
