@@ -1,3 +1,10 @@
+//
+//  ScrollMenuOnScrollViewController.swift
+//  ChidoriMenuExample
+//
+//  Created by Lakr.
+//
+
 import ChidoriMenu
 import SPIndicator
 import UIKit
@@ -5,7 +12,7 @@ import UIKit
 final class ScrollMenuOnScrollViewController: UIViewController, UIScrollViewDelegate {
     private let scrollView = UIScrollView()
     private let stackView = UIStackView()
-    private var menuPresentationWorkItem: DispatchWorkItem?
+    private var menuPresentationTask: Task<Void, Never>?
     private var didPresentMenu = false
 
     override func viewDidLoad() {
@@ -29,7 +36,7 @@ final class ScrollMenuOnScrollViewController: UIViewController, UIScrollViewDele
     }
 
     deinit {
-        cancelPendingMenuPresentation()
+        menuPresentationTask?.cancel()
     }
 
     private func setupScrollView() {
@@ -109,17 +116,16 @@ final class ScrollMenuOnScrollViewController: UIViewController, UIScrollViewDele
     private func scheduleMenuPresentation(for scrollView: UIScrollView) {
         cancelPendingMenuPresentation()
 
-        let workItem = DispatchWorkItem { [weak self, weak scrollView] in
-            guard let self, let scrollView else { return }
+        menuPresentationTask = Task { @MainActor [weak self, weak scrollView] in
+            do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            guard !Task.isCancelled, let self, let scrollView else { return }
             self.presentMenu(anchorIn: scrollView)
         }
-        menuPresentationWorkItem = workItem
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: workItem)
     }
 
     private func cancelPendingMenuPresentation() {
-        menuPresentationWorkItem?.cancel()
-        menuPresentationWorkItem = nil
+        menuPresentationTask?.cancel()
+        menuPresentationTask = nil
     }
 
     private func presentMenu(anchorIn scrollView: UIScrollView) {

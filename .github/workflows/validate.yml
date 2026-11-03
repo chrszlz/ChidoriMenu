@@ -1,0 +1,60 @@
+name: Validate menus
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: menu-validation-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    runs-on: macos-15
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [ios-18, ios-26, catalyst]
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+      VALIDATION_LANE: ${{ matrix.lane }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Select an explicit destination
+        id: destination
+        shell: bash
+        run: |
+          if [[ "$VALIDATION_LANE" == catalyst ]]; then
+            echo 'value=platform=macOS,variant=Mac Catalyst' >> "$GITHUB_OUTPUT"
+          else
+            if [[ "$VALIDATION_LANE" == ios-18 ]]; then
+              runtime='com.apple.CoreSimulator.SimRuntime.iOS-18-5'
+              device_type='com.apple.CoreSimulator.SimDeviceType.iPhone-16'
+            else
+              runtime='com.apple.CoreSimulator.SimRuntime.iOS-26-2'
+              device_type='com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro'
+            fi
+            simulator_id=$(xcrun simctl create "Chidori validation" "$device_type" "$runtime")
+            echo "value=platform=iOS Simulator,id=$simulator_id" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Test package and build example
+        env:
+          VALIDATION_DESTINATION: ${{ steps.destination.outputs.value }}
+        run: Scripts/validate.sh "$VALIDATION_DESTINATION"
+      - name: Save test results and build logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: validation-${{ matrix.lane }}
+          retention-days: 14
+          path: |
+            ValidationArtifacts/**/*.log
+            ValidationArtifacts/**/*.xcresult

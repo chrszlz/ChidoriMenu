@@ -11,11 +11,12 @@ class ChidoriPresentationController: UIPresentationController {
     let dimmView: UIButton = .init()
     var minimalEdgeInset: CGFloat = 10
 
-    protocol Delegate: AnyObject {
+    @MainActor protocol Delegate: AnyObject {
         func didTapOverlayView(_ chidoriPresentationController: ChidoriPresentationController)
     }
 
     weak var transitionDelegate: Delegate?
+    private var lastContainerBounds = CGRect.zero
 
     override func presentationTransitionWillBegin() {
         super.presentationTransitionWillBegin()
@@ -25,6 +26,7 @@ class ChidoriPresentationController: UIPresentationController {
         containerView.addSubview(dimmView)
         dimmView.addTarget(self, action: #selector(dimmViewTapped), for: .touchUpInside)
         dimmView.backgroundColor = MenuLayout.dimmingBackgroundColor
+        dimmView.isAccessibilityElement = false
 
         dimmView.alpha = 0.0
         if let transitionCoordinator = presentingViewController.transitionCoordinator {
@@ -44,6 +46,13 @@ class ChidoriPresentationController: UIPresentationController {
     override func containerViewWillLayoutSubviews() {
         super.containerViewWillLayoutSubviews()
         dimmView.frame = containerView?.bounds ?? .zero
+        guard let containerView, containerView.bounds != lastContainerBounds,
+              let menu = presentedViewController as? ChidoriMenu else { return }
+        lastContainerBounds = containerView.bounds
+        menu.resolvedWidth = nil
+        menu.tableView.reloadData()
+        menu.tableView.layoutIfNeeded()
+        menu.anchor(to: frameOfPresentedViewInContainerView)
     }
 
     override var frameOfPresentedViewInContainerView: CGRect {
@@ -53,7 +62,7 @@ class ChidoriPresentationController: UIPresentationController {
 
         let menuSize = menu.preferredContentSize
         let originatingPoint = calculateOriginatingPoint(
-            anchorPoint: menu.anchorPoint,
+            anchorPoint: containerView?.convert(menu.anchorPoint, from: containerView?.window) ?? menu.anchorPoint,
             menuSize: menuSize
         )
         return CGRect(origin: originatingPoint, size: menuSize)
@@ -73,22 +82,20 @@ class ChidoriPresentationController: UIPresentationController {
                 - minimalEdgeInset
                 - containerView.safeAreaInsets.right
                 - menuSize.width
-            return min(
-                rightMostPermissableXPosition,
-                max(requiredMinX, maxPossibleX)
-            )
+            return max(maxPossibleX, min(rightMostPermissableXPosition, requiredMinX))
         }()
 
         let y: CGFloat = {
             let maxY = anchorPoint.y + menuSize.height + minimalEdgeInset + MenuLayout.offsetY
             let allowedY = containerView.bounds.height - containerView.safeAreaInsets.bottom
-            if maxY < allowedY { return anchorPoint.y + MenuLayout.offsetY /* move below a little bit */ }
+            let minimumY = minimalEdgeInset + containerView.safeAreaInsets.top
+            if maxY < allowedY { return max(minimumY, anchorPoint.y + MenuLayout.offsetY) }
             // if not, iOS tries to keep as much in the bottom half of the screen as possible
             // to be closer to where the thumb normally is, presumably
-            return containerView.bounds.height
+            return max(minimumY, containerView.bounds.height
                 - minimalEdgeInset
                 - containerView.safeAreaInsets.bottom
-                - menuSize.height
+                - menuSize.height)
         }()
 
         return CGPoint(x: x, y: y)

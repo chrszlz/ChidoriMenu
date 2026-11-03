@@ -8,13 +8,8 @@
 import UIKit
 
 extension UIAction {
-    func execute() {
-        guard responds(to: NSSelectorFromString("handler")),
-              let handler = value(forKey: "_handler")
-        else { return }
-        typealias ActionBlock = @convention(block) (UIAction) -> Void
-        let blockPtr = UnsafeRawPointer(Unmanaged<AnyObject>.passUnretained(handler as AnyObject).toOpaque())
-        let block = unsafeBitCast(blockPtr, to: ActionBlock.self)
-        block(self)
+    func execute(sender: UIControl? = nil) {
+        // UIKit sets UIAction.sender and invokes its handler through this public API.
+        (sender ?? UIControl()).sendAction(self)
     }
 }

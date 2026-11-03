@@ -26,12 +26,8 @@ class ChidoriAnimationController: NSObject, ChidoriDelegateProtocol {
     func transitionDuration(
         using _: UIViewControllerContextTransitioning?
     ) -> TimeInterval {
-        switch type {
-        case .presentation:
-            0.35
-        case .dismissal:
-            0.25
-        }
+        if UIAccessibility.isReduceMotionEnabled { return MenuMotion.reducedMotionDuration }
+        return type == .presentation ? MenuMotion.presentationDuration : MenuMotion.dismissalDuration
     }
 
     func startInteractiveTransition(
@@ -80,13 +76,7 @@ class ChidoriAnimationController: NSObject, ChidoriDelegateProtocol {
         if let animator { return animator }
 
         let duration = transitionDuration(using: context)
-        let propertyAnimator = UIViewPropertyAnimator(
-            duration: duration,
-            timingParameters: UISpringTimingParameters(
-                dampingRatio: 0.75,
-                initialVelocity: .init(dx: 0.9, dy: 0.9)
-            )
-        )
+        let propertyAnimator = UIViewPropertyAnimator(duration: duration, curve: .easeOut)
 
         propertyAnimator.isInterruptible = true
         propertyAnimator.isUserInteractionEnabled = true
@@ -101,35 +91,30 @@ class ChidoriAnimationController: NSObject, ChidoriDelegateProtocol {
             preconditionFailure()
         }
 
-        let finalFrame = context.finalFrame(for: menu)
-        menu.view.frame = finalFrame
-        switch isPresenting {
-        case true: menu.anchor(to: finalFrame)
-        case false: menu.removeAnchor()
+        if isPresenting {
+            let finalFrame = context.finalFrame(for: menu)
+            menu.view.frame = finalFrame
+            menu.anchor(to: finalFrame)
+        } else {
+            menu.removeAnchor()
         }
 
-        let translationRequired: CGVector = .init(
-            dx: 0,
-            dy: menu.view.frame.height * -0.1
-        )
+        // Keep travel independent of menu height. Long menus should not sweep
+        // across the screen, and dismissing a stacked menu must not reset its scale.
+        let restingTransform = menu.view.transform
+        let reducedMotion = UIAccessibility.isReduceMotionEnabled
+        let scale: CGFloat = isPresenting ? MenuMotion.openingScale : 0.99
+        let offset: CGFloat = isPresenting ? MenuMotion.openingOffset : 0
+        let collapsedTransform = reducedMotion ? restingTransform : CGAffineTransform(
+            translationX: 0, y: offset
+        ).scaledBy(x: scale, y: scale).concatenating(restingTransform)
 
-        let initialAlpha: CGFloat = isPresenting ? 0.0 : 1.0
-        let finalAlpha: CGFloat = isPresenting ? 1.0 : 0.0
-
-        let transform = CGAffineTransform(
-            translationX: translationRequired.dx,
-            y: translationRequired.dy
-        ).scaledBy(x: 0.9, y: 0.9)
-        let initialTransform = isPresenting ? transform : .identity
-        let finalTransform = isPresenting ? .identity : transform
-
-        menu.view.transform = initialTransform
-            .concatenating(menu.view.transform)
-        menu.view.alpha = initialAlpha
+        menu.view.transform = isPresenting ? collapsedTransform : restingTransform
+        menu.view.alpha = isPresenting ? 0 : 1
 
         propertyAnimator.addAnimations {
-            menu.view.transform = finalTransform
-            menu.view.alpha = finalAlpha
+            menu.view.transform = isPresenting ? restingTransform : collapsedTransform
+            menu.view.alpha = isPresenting ? 1 : 0
         }
 
         propertyAnimator.addCompletion { _ in

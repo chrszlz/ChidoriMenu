@@ -10,24 +10,30 @@ import UIKit
 extension ChidoriMenu {
     class Cell: UITableViewCell {
         var title: String = "" {
-            didSet {
-                titleLabel.text = title
-                layoutIfNeeded()
-            }
+            didSet { titleLabel.text = title; updateAccessibility(); setNeedsLayout() }
         }
 
-        var isDestructive: Bool = false {
-            didSet {
-                let color: UIColor = isDestructive ? .systemRed : .label
-                titleLabel.textColor = color
-                iconView.tintColor = color
-            }
+        var subtitle: String? {
+            didSet { subtitleLabel.text = subtitle; updateAccessibility(); setNeedsLayout() }
         }
 
-        var isDisabled: Bool = false {
+        var isDestructive = false {
+            didSet { updateAppearance() }
+        }
+
+        var isDisabled = false {
+            didSet { updateAppearance() }
+        }
+
+        var isHovered = false {
+            didSet { updateAppearance() }
+        }
+
+        var isLoading = false {
             didSet {
-                let alpha: CGFloat = isDisabled ? 0.3 : 1.0
-                contentView.alpha = alpha
+                isLoading ? activityIndicator.startAnimating() : activityIndicator.stopAnimating()
+                iconView.isHidden = isLoading || icon == nil
+                updateAccessibility()
             }
         }
 
@@ -35,172 +41,171 @@ extension ChidoriMenu {
             didSet {
                 iconView.image = icon
                 iconView.isHidden = icon == nil
+                setNeedsLayout()
             }
         }
 
-        var trailingAccessory: UITableViewCell.AccessoryType = .none {
+        var state: UIMenuElement.State = .off {
             didSet {
-                switch trailingAccessory {
-                case .disclosureIndicator:
-                    trailingIconView.image = UIImage(systemName: "chevron.right")?
-                        .withTintColor(.gray.withAlphaComponent(0.25), renderingMode: .alwaysOriginal)
-                case .detailDisclosureButton:
-                    trailingIconView.image = UIImage(systemName: "info.circle")?
-                        .withTintColor(ChidoriMenuConfiguration.accentColor, renderingMode: .alwaysOriginal)
-                case .checkmark:
-                    trailingIconView.image = UIImage(systemName: "checkmark")?
-                        .withTintColor(ChidoriMenuConfiguration.accentColor, renderingMode: .alwaysOriginal)
-                case .detailButton:
-                    trailingIconView.image = UIImage(systemName: "ellipsis.circle")?
-                        .withTintColor(ChidoriMenuConfiguration.accentColor, renderingMode: .alwaysOriginal)
-                default:
-                    trailingIconView.image = nil
+                stateView.image = switch state {
+                case .on: UIImage(systemName: "checkmark")
+                case .mixed: UIImage(systemName: "minus")
+                default: nil
                 }
-                trailingIconView.isHidden = trailingIconView.image == nil
+                updateAppearance()
             }
         }
 
-        var sectionHasAnyIcon: Bool = false
-
-        override var accessibilityHint: String? {
-            get { super.accessibilityHint ?? title }
-            set { super.accessibilityHint = newValue }
+        var showsSubmenu = false {
+            didSet { trailingIconView.isHidden = !showsSubmenu; updateAccessibility(); setNeedsLayout() }
         }
+        var sectionHasAnyIcon = false
+        var menuHasAnyState = false
 
         let iconView = UIImageView()
         let titleLabel = UILabel()
-        let trailingIconView = UIImageView()
-
-        let topSep = UIView()
+        let subtitleLabel = UILabel()
+        let trailingIconView = UIImageView(image: UIImage(systemName: "chevron.right"))
+        private let stateView = UIImageView()
+        private let highlightView = UIView()
+        private let activityIndicator = UIActivityIndicatorView(style: .medium)
 
         override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
             super.init(style: style, reuseIdentifier: reuseIdentifier)
             backgroundColor = .clear
             selectionStyle = .none
-            accessibilityTraits = [.button]
-
-            accessoryView?.isUserInteractionEnabled = false
+            isAccessibilityElement = true
             preservesSuperviewLayoutMargins = false
-            separatorInset = UIEdgeInsets.zero
-            layoutMargins = UIEdgeInsets.zero
-            topSep.backgroundColor = ChidoriMenu.dimmingSectionSepratorColor
-            textLabel?.numberOfLines = 0
+            layoutMargins = .zero
 
-            contentView.addSubview(topSep)
+            highlightView.isUserInteractionEnabled = false
+            highlightView.layer.cornerRadius = MenuLayout.highlightRadius
+            highlightView.layer.cornerCurve = .continuous
+            contentView.addSubview(highlightView)
+            activityIndicator.hidesWhenStopped = true
+            contentView.addSubview(activityIndicator)
 
-            iconView.contentMode = .scaleAspectFit
-            iconView.tintColor = .label
-            contentView.addSubview(iconView)
+            for imageView in [iconView, stateView, trailingIconView] {
+                imageView.contentMode = .scaleAspectFit
+                contentView.addSubview(imageView)
+            }
+            stateView.preferredSymbolConfiguration = .init(textStyle: .footnote, scale: .small)
+            trailingIconView.preferredSymbolConfiguration = .init(textStyle: .footnote, scale: .small)
+            trailingIconView.isHidden = true
 
-            titleLabel.textColor = .label
-            titleLabel.font = .preferredFont(forTextStyle: .body)
-            titleLabel.textAlignment = .left
-            titleLabel.numberOfLines = 0
-            contentView.addSubview(titleLabel)
-
-            trailingIconView.contentMode = .scaleAspectFit
-            trailingIconView.layer.contentsGravity = .right
-            trailingIconView.tintColor = ChidoriMenuConfiguration.accentColor
-            contentView.addSubview(trailingIconView)
+            updateFonts()
+            registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (cell: Cell, _: UITraitCollection) in
+                cell.updateFonts()
+                cell.setNeedsLayout()
+            }
+            for label in [titleLabel, subtitleLabel] {
+                label.numberOfLines = 0
+                label.adjustsFontForContentSizeCategory = true
+                label.textAlignment = .natural
+                contentView.addSubview(label)
+            }
+            updateAppearance()
         }
 
         @available(*, unavailable)
         required init?(coder _: NSCoder) { fatalError() }
 
+        override func prepareForReuse() {
+            super.prepareForReuse()
+            isHovered = false
+            isLoading = false
+            subtitle = nil
+        }
+
         override func setSelected(_ selected: Bool, animated: Bool) {
             super.setSelected(selected, animated: animated)
-            backgroundColor = selected ? Self.highlightCoverColor : .clear
+            updateAppearance()
         }
 
         override func setHighlighted(_ highlighted: Bool, animated: Bool) {
-            super.setSelected(highlighted, animated: animated)
-            backgroundColor = highlighted ? Self.highlightCoverColor : .clear
+            super.setHighlighted(highlighted, animated: animated)
+            updateAppearance()
         }
 
-        override func layoutSubviews() {
-            super.layoutSubviews()
+        override func tintColorDidChange() {
+            super.tintColorDidChange()
+            updateAppearance()
+        }
 
-            let contentBounds = contentView.bounds
+        private func updateFonts() {
+            titleLabel.font = MenuLayout.titleFont(compatibleWith: traitCollection)
+            subtitleLabel.font = MenuLayout.subtitleFont(compatibleWith: traitCollection)
+        }
 
-            topSep.frame = CGRect(
-                x: 0,
-                y: 0,
-                width: contentBounds.width,
-                height: 0.5
-            )
+        private func updateAccessibility() {
+            accessibilityLabel = [title, subtitle].compactMap { $0 }.joined(separator: ", ")
+            accessibilityTraits = [.button]
+            if isDisabled { accessibilityTraits.insert(.notEnabled) }
+            if state == .on { accessibilityTraits.insert(.selected) }
+            var values: [String] = []
+            if state == .mixed { values.append(NSLocalizedString("Mixed", comment: "Mixed menu item state")) }
+            if isLoading { values.append(NSLocalizedString("In progress", comment: "Menu action is running")) }
+            accessibilityValue = values.isEmpty ? nil : values.joined(separator: ", ")
+            accessibilityHint = showsSubmenu ? NSLocalizedString("Opens submenu", comment: "Submenu accessibility hint") : nil
+        }
 
-            let iconFrame = CGRect(
-                x: MenuLayout.horizontalPadding,
-                y: (contentBounds.height - MenuLayout.iconSize) / 2,
-                width: MenuLayout.iconSize,
-                height: MenuLayout.iconSize
-            )
-            iconView.frame = iconFrame
-
-            let trailingIconFrame = CGRect(
-                x: contentBounds.width - MenuLayout.horizontalPadding - MenuLayout.iconSize,
-                y: (contentBounds.height - MenuLayout.iconSize) / 2,
-                width: MenuLayout.iconSize,
-                height: MenuLayout.iconSize
-            )
-            trailingIconView.frame = trailingIconFrame
-
-            let titleX: CGFloat = if sectionHasAnyIcon {
-                MenuLayout.horizontalPadding + MenuLayout.iconSize + MenuLayout.spacing
-            } else {
-                MenuLayout.horizontalPadding
+        private func updateAppearance() {
+            let active = !isDisabled && (isHovered || isHighlighted || isSelected)
+            let foreground: UIColor
+            #if targetEnvironment(macCatalyst)
+                // AppKit menus use the selection accent, including destructive rows.
+                let isCovered = tintAdjustmentMode == .dimmed
+                foreground = active && !isCovered ? .white : .label
+                highlightView.backgroundColor = isCovered ? .tertiarySystemFill : ChidoriMenuConfiguration.accentColor
+            #else
+                foreground = isDestructive ? .systemRed : .label
+                highlightView.backgroundColor = .tertiarySystemFill
+            #endif
+            highlightView.isHidden = !active
+            titleLabel.textColor = foreground
+            subtitleLabel.textColor = active ? foreground : .secondaryLabel
+            for imageView in [iconView, stateView, trailingIconView] {
+                imageView.tintColor = foreground
             }
-            let titleWidth = contentBounds.width - titleX - MenuLayout.horizontalPadding - (trailingIconView.isHidden ? 0 : MenuLayout.iconSize + MenuLayout.spacing)
-
-            let labelHeight = titleLabel.sizeThatFits(CGSize(width: titleWidth, height: .greatestFiniteMagnitude)).height
-
-            let labelY = (contentBounds.height - labelHeight) / 2
-
-            titleLabel.frame = CGRect(
-                x: titleX,
-                y: labelY,
-                width: titleWidth,
-                height: min(labelHeight, contentBounds.height)
-            )
-        }
-    }
-
-    class HeaderCell: UIView {
-        let titleLabel: UILabel = .init()
-
-        init() {
-            // give it a default width so it wont animate bad
-            super.init(frame: .init(
-                x: MenuLayout.horizontalPadding,
-                y: MenuLayout.verticalPadding,
-                width: 250,
-                height: 0
-            ))
-
-            titleLabel.font = UIFont.preferredFont(forTextStyle: .footnote)
-            titleLabel.numberOfLines = 1
-            titleLabel.textColor = .secondaryLabel
-            titleLabel.textAlignment = .left
-            addSubview(titleLabel)
-        }
-
-        @available(*, unavailable)
-        required init?(coder _: NSCoder) {
-            fatalError()
+            contentView.alpha = isDisabled ? 0.35 : 1
+            updateAccessibility()
         }
 
         override func layoutSubviews() {
             super.layoutSubviews()
-
-            let titleHeight = titleLabel.font.lineHeight
-            let titleY = (bounds.height - titleHeight) / 2 - MenuLayout.sectionTopPadding / 2
-
-            titleLabel.frame = CGRect(
-                x: MenuLayout.horizontalPadding,
-                y: titleY,
-                width: bounds.width - MenuLayout.horizontalPadding * 2,
-                height: titleHeight
+            let bounds = contentView.bounds
+            let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
+            func frame(x: CGFloat, y: CGFloat, width: CGFloat, height: CGFloat) -> CGRect {
+                CGRect(x: rtl ? bounds.width - x - width : x, y: y, width: width, height: height)
+            }
+            highlightView.frame = bounds.insetBy(dx: MenuLayout.highlightInset, dy: 0)
+            let stateSpace = menuHasAnyState ? MenuLayout.stateColumnWidth : 0
+            iconView.frame = frame(
+                x: MenuLayout.horizontalPadding + stateSpace,
+                y: (bounds.height - MenuLayout.iconSize) / 2,
+                width: MenuLayout.iconSize, height: MenuLayout.iconSize
             )
+            activityIndicator.center = iconView.center
+            stateView.frame = frame(
+                x: MenuLayout.horizontalPadding + stateSpace - MenuLayout.accessorySize - 8,
+                y: (bounds.height - MenuLayout.accessorySize) / 2,
+                width: MenuLayout.accessorySize, height: MenuLayout.accessorySize
+            )
+            trailingIconView.frame = frame(
+                x: bounds.width - MenuLayout.horizontalPadding - MenuLayout.accessorySize,
+                y: (bounds.height - MenuLayout.accessorySize) / 2,
+                width: MenuLayout.accessorySize, height: MenuLayout.accessorySize
+            )
+            trailingIconView.transform = CGAffineTransform(scaleX: rtl ? -1 : 1, y: 1)
+            let x = MenuLayout.titleLeading(hasIcon: sectionHasAnyIcon, hasStates: menuHasAnyState)
+            let width = MenuLayout.textWidth(menuWidth: bounds.width, hasIcon: sectionHasAnyIcon,
+                                            hasStates: menuHasAnyState, hasSubmenu: showsSubmenu)
+            let size = CGSize(width: width, height: .greatestFiniteMagnitude)
+            let titleHeight = titleLabel.sizeThatFits(size).height
+            let subtitleHeight = subtitle?.isEmpty == false ? subtitleLabel.sizeThatFits(size).height : 0
+            let y = (bounds.height - titleHeight - subtitleHeight) / 2
+            titleLabel.frame = frame(x: x, y: y, width: width, height: titleHeight)
+            subtitleLabel.frame = frame(x: x, y: y + titleHeight, width: width, height: subtitleHeight)
         }
     }
 }

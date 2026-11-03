@@ -8,7 +8,7 @@
 import UIKit
 
 extension ChidoriMenu: UIViewControllerTransitioningDelegate {
-    func animationController(
+    public func animationController(
         forPresented _: UIViewController,
         presenting _: UIViewController,
         source _: UIViewController
@@ -17,19 +17,19 @@ extension ChidoriMenu: UIViewControllerTransitioningDelegate {
         return transitionController
     }
 
-    func interactionControllerForPresentation(
+    public func interactionControllerForPresentation(
         using _: UIViewControllerAnimatedTransitioning
     ) -> UIViewControllerInteractiveTransitioning? {
         transitionController
     }
 
-    func animationController(
+    public func animationController(
         forDismissed _: UIViewController
     ) -> UIViewControllerAnimatedTransitioning? {
         ChidoriAnimationController(type: .dismissal)
     }
 
-    func presentationController(
+    public func presentationController(
         forPresented presented: UIViewController,
         presenting: UIViewController?,
         source _: UIViewController

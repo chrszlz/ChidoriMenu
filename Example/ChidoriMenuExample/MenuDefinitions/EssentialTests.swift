@@ -9,6 +9,7 @@ import ChidoriMenu
 import SPIndicator
 import UIKit
 
+@MainActor
 enum EssentialTests {
     // MARK: - Basic Functionality
 
@@ -185,6 +186,7 @@ enum EssentialTests {
     ]
 }
 
+@MainActor
 private func showIndicator(_ message: String) {
     SPIndicatorView(title: message, preset: .done).present()
 }
