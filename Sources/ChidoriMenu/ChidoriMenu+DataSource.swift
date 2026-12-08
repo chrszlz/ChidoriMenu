@@ -5,280 +5,210 @@
 //  Created by 秋星桥 on 1/19/25.
 //
 
-import Foundation
 import UIKit
-
-extension ChidoriMenu {
-    struct MenuSection: Identifiable, Hashable {
-        let id = UUID()
-        let title: String
-        let hasAnyIcon: Bool
-    }
-
-    struct MenuContent: Identifiable, Hashable {
-        let id = UUID()
-        let content: Content
-        enum Content {
-            case action(UIAction)
-            case submenu(UIMenu)
-        }
-
-        var title: String {
-            switch content {
-            case let .action(action):
-                action.title
-            case let .submenu(menu):
-                menu.title
-            }
-        }
-
-        func hash(into hasher: inout Hasher) {
-            hasher.combine(id)
-        }
-
-        static func == (lhs: ChidoriMenu.MenuContent, rhs: ChidoriMenu.MenuContent) -> Bool {
-            lhs.hashValue == rhs.hashValue
-        }
-    }
-}
-
-// Helper extensions for attribute handling
-extension UIAction {
-    var chidoriIsDisabled: Bool {
-        attributes.contains(.disabled)
-    }
-
-    var chidoriKeepsMenuPresented: Bool {
-        if #available(iOS 16.0, macCatalyst 16.0, *) {
-            attributes.contains(.keepsMenuPresented)
-        } else {
-            false
-        }
-    }
-}
-
-extension UIMenu {
-    var chidoriIsDisabled: Bool {
-        false // Submenus don't have a direct disabled attribute in UIMenu.Options
-    }
-}
-
-extension ChidoriMenu.MenuContent {
-    var description: String {
-        switch content {
-        case let .action(action):
-            "action: \(action.title)"
-        case let .submenu(menu):
-            "submenu: \(menu.title)"
-        }
-    }
-}
 
 extension ChidoriMenu {
     typealias DataSourceContents = [(section: MenuSection, contents: [MenuContent])]
 
-    private func debugAssertMenuDeallocated() {
-        #if DEBUG
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
-                assert(self == nil)
-            }
-        #endif
-    }
-
-    private class MenuFlatteningContext {
-        var result: [(MenuSection, [MenuContent])] = []
-        var sectionTitle: String
-        var sectionBuilder: [MenuContent] = []
-        init(initialTitle: String = "") {
-            sectionTitle = initialTitle
-        }
-
-        func commitCurrentSection() {
-            guard !sectionBuilder.isEmpty else { return }
-
-            let sectionHasAnyIcon = sectionBuilder.contains { content in
-                switch content.content {
-                case let .action(action):
-                    action.image != nil
-                case let .submenu(menu):
-                    menu.image != nil
+    func updateDataSource() {
+        guard !isUpdatingDataSource, !hasEndedPresentation else { return }
+        isUpdatingDataSource = true
+        defer { isUpdatingDataSource = false }
+        let focusedRow = accessibilityFocusedRow()
+        let focusedID = focusedRow.flatMap { item(at: $0)?.identifier }
+        let selectedID = tableView.indexPathForSelectedRow.flatMap { item(at: $0)?.identifier }
+        activeDeferredSources = []
+        dataSource = flattenedContents(from: menu)
+        for section in dataSource.indices {
+            for row in dataSource[section].contents.indices {
+                dataSource[section].contents[row].isInteractionBlocked = isExecutingAction
+                if case let .action(action) = dataSource[section].contents[row].content {
+                    dataSource[section].contents[row].isRunningAction = action.identifier == runningActionID
+                        || ChidoriAction.operation(for: action)?.isRunning == true
+                    dataSource[section].contents[row].actionFailed = action.identifier == failedActionID
                 }
             }
-
-            let section = MenuSection(title: sectionTitle, hasAnyIcon: sectionHasAnyIcon)
-            result.append((section, sectionBuilder))
-            sectionTitle = ""
-            sectionBuilder = []
+            dataSource[section].section = MenuSection(title: dataSource[section].section.title,
+                                                     hasAnyIcon: dataSource[section].contents.contains { $0.image != nil })
         }
-    }
-
-    func updateDataSource() {
-        assert(Thread.isMainThread)
-        let contents = flattenedContents(from: menu)
-        dataSource = contents
+        for key in Array(deferredRequests.keys) where !activeDeferredSources.contains(key) {
+            if let entry = deferredRequests.removeValue(forKey: key) {
+                entry.request.unsubscribe(entry.subscription)
+            }
+        }
+        let offset = tableView.contentOffset
+        resolvedWidth = nil
         tableView.reloadData()
+        for selected in tableView.indexPathsForSelectedRows ?? [] {
+            tableView.deselectRow(at: selected, animated: false)
+        }
+        if let selectedID {
+            for section in dataSource.indices {
+                if let row = dataSource[section].contents.firstIndex(where: { $0.identifier == selectedID && !$0.isDisabled }) {
+                    tableView.selectRow(at: IndexPath(row: row, section: section), animated: false, scrollPosition: .none)
+                    break
+                }
+            }
+        }
         tableView.layoutIfNeeded()
-        tableView.visibleCells.forEach { $0.setNeedsLayout() }
         updateMenuContainerFrame()
+        tableView.contentOffset.y = min(max(0, offset.y), max(0, tableView.contentSize.height - tableView.bounds.height))
+        updateHoverAppearance()
+        if let focusedRow { restoreAccessibilityFocus(identifier: focusedID, previousRow: focusedRow) }
     }
 
     func flattenedContents(from menu: UIMenu) -> DataSourceContents {
-        if let menu = menu as? DeferredMenu {
-            return flattenedContents(from: menu.menuProvider())
-        }
-        return flattenedContents(initialTitle: menu.title, menuChildren: menu.children)
+        var path = Set<ObjectIdentifier>()
+        return flattenedContents(from: menu, path: &path)
     }
 
-    func flattenedContents(initialTitle: String = "", menuChildren: [UIMenuElement]) -> DataSourceContents {
-        let context = MenuFlatteningContext(initialTitle: initialTitle)
-
-        for element in menuChildren {
-            if processUIAction(element, context: context) { continue }
-            if processUIMenu(element, context: context) { continue }
-            if processUIDeferredMenuElement(element, context: context) { continue }
-            assertionFailure()
+    private func flattenedContents(from menu: UIMenu, path: inout Set<ObjectIdentifier>) -> DataSourceContents {
+        let identity = ObjectIdentifier(menu)
+        guard path.insert(identity).inserted else { return [] }
+        defer { path.remove(identity) }
+        if let deferred = menu as? DeferredMenu {
+            let resolved = legacyResolvedMenus[identity] ?? deferred.menuProvider()
+            legacyResolvedMenus[identity] = resolved
+            return flattenedContents(from: resolved, path: &path)
         }
-
-        if !context.sectionBuilder.isEmpty {
-            // Commit any remaining items in the section builder
-            context.commitCurrentSection()
+        var result: DataSourceContents = []
+        var title = menu.title
+        var contents: [MenuContent] = []
+        func commit() {
+            guard !contents.isEmpty else { return }
+            result.append((MenuSection(title: title, hasAnyIcon: contents.contains { $0.image != nil }), contents))
+            title = ""
+            contents = []
         }
-
-        return context.result
-    }
-
-    private func processUIAction(_ element: UIMenuElement, context: MenuFlatteningContext) -> Bool {
-        guard let action = element as? UIAction else { return false }
-        context.sectionBuilder.append(.init(content: .action(action)))
-        return true
-    }
-
-    private func processUIMenu(_ element: UIMenuElement, context: MenuFlatteningContext) -> Bool {
-        var childMenu: UIMenu?
-        if let castMenu = element as? DeferredMenu {
-            childMenu = castMenu.menuProvider()
-        } else if let castMenu = element as? UIMenu {
-            childMenu = castMenu
-        }
-        guard let childMenu else { return false }
-
-        if childMenu.options.contains(.displayInline) {
-            processInlineMenu(childMenu, context: context)
-        } else {
-            context.sectionBuilder.append(.init(content: .submenu(childMenu)))
-        }
-        return true
-    }
-
-    private func processInlineMenu(_ menu: UIMenu, context: MenuFlatteningContext) {
-        let title = menu.title
-        if title.isEmpty {
-            var firstSectionAppended = false
-            for (section, items) in flattenedContents(from: menu) {
-                if firstSectionAppended {
-                    context.result.append((section, items))
-                } else {
-                    context.sectionBuilder.append(contentsOf: items)
-                    firstSectionAppended = true
-                    context.commitCurrentSection()
+        func append(_ elements: [UIMenuElement], path: inout Set<ObjectIdentifier>) {
+            for element in elements {
+                if let action = element as? UIAction {
+                    guard !action.attributes.contains(.hidden) else { continue }
+                    contents.append(MenuContent(content: .action(action), selectionGroup: menu))
+                } else if let command = element as? UICommand {
+                    let target = commandResponder?.target(forAction: command.action, withSender: command) as? UIResponder
+                    target?.validate(command)
+                    guard !command.attributes.contains(.hidden) else { continue }
+                    contents.append(MenuContent(content: .command(command), selectionGroup: menu,
+                                                commandIsAvailable: target != nil))
+                } else if let deferred = element as? UIDeferredMenuElement {
+                    guard let source = ChidoriDeferredMenu.source(for: deferred) else {
+                        contents.append(MenuContent(content: .unavailable(NSLocalizedString("Deferred Menu Unavailable", comment: "Unregistered deferred menu"))))
+                        continue
+                    }
+                    let identity = ObjectIdentifier(deferred)
+                    guard path.insert(identity).inserted else { continue }
+                    let request = request(for: source)
+                    if case let .loaded(elements) = request.state {
+                        append(elements, path: &path)
+                    } else {
+                        contents.append(MenuContent(content: .deferred(request)))
+                    }
+                    path.remove(identity)
+                } else if let child = element as? UIMenu {
+                    var child = child
+                    if let deferred = child as? DeferredMenu {
+                        let identity = ObjectIdentifier(deferred)
+                        child = legacyResolvedMenus[identity] ?? deferred.menuProvider()
+                        legacyResolvedMenus[identity] = child
+                    }
+                    if child.options.contains(.displayInline) {
+                        commit()
+                        result.append(contentsOf: flattenedContents(from: child, path: &path))
+                    } else {
+                        contents.append(MenuContent(content: .submenu(child)))
+                    }
                 }
             }
-        } else {
-            context.commitCurrentSection()
-            for (section, items) in flattenedContents(from: menu) {
-                context.result.append((section, items))
-            }
         }
+        append(menu.children, path: &path)
+        commit()
+        return result
     }
 
-    private func processUIDeferredMenuElement(_ element: UIMenuElement, context: MenuFlatteningContext) -> Bool {
-        guard #available(iOS 14.0, macCatalyst 14.0, *) else { return false }
-        guard let deferred = element as? UIDeferredMenuElement else { return false }
+    private func request(for source: DeferredMenuSource) -> DeferredMenuRequest {
+        let id = ObjectIdentifier(source)
+        activeDeferredSources.insert(id)
+        if let entry = deferredRequests[id] { return entry.request }
+        let request = source.makeRequest()
+        let subscription = request.subscribe { [weak self] _ in
+            guard let self, !self.isUpdatingDataSource, !self.hasEndedPresentation else { return }
+            self.updateDataSource()
+            self.dismissIfEmpty()
+        }
+        deferredRequests[id] = (source, request, subscription)
+        return request
+    }
 
-        var menuItems: [UIMenuElement] = []
-        var menuItemsWasSet = false
-        let retriever = { (items: [UIMenuElement]) in
-            menuItemsWasSet = true
-            menuItems = items
+    func cancelDeferredRequests(invalidatingCache: Bool = false) {
+        for entry in deferredRequests.values {
+            entry.request.unsubscribe(entry.subscription)
+            if invalidatingCache { entry.source.invalidate() }
         }
-        let selector = NSSelectorFromString("elementProvider")
-        guard deferred.responds(to: selector),
-              let block = deferred.perform(selector)?.takeUnretainedValue()
-        else {
-            assertionFailure()
-            return true
-        }
-        typealias ProviderBlock = @convention(block) (([UIMenuElement]) -> Void) -> Void
-        let providerBlock = unsafeBitCast(block, to: ProviderBlock.self)
-        providerBlock(retriever)
-        assert(menuItemsWasSet, "ChidoriMenu does not support async deferred menu elements")
-        guard !menuItems.isEmpty else { return true }
-
-        context.commitCurrentSection()
-        for (section, items) in flattenedContents(menuChildren: menuItems) {
-            context.result.append((section, items))
-        }
-        return true
+        deferredRequests.removeAll()
     }
 
     func executeAction(_ indexPath: IndexPath, touchLocation: CGPoint? = nil) {
-        guard let action = item(at: indexPath) else { return }
-        guard let cell = tableView.cellForRow(at: indexPath) else { return }
-
-        switch action.content {
-        case let .action(action):
-            if action.chidoriIsDisabled { return }
-        case let .submenu(menu):
-            if menu.chidoriIsDisabled { return }
-        }
-
+        guard !isExecutingAction, !hasEndedPresentation,
+              let item = item(at: indexPath), !item.isDisabled,
+              let cell = tableView.cellForRow(at: indexPath) else { return }
         if let haptic = ChidoriMenuConfiguration.hapticFeedback {
             UIImpactFeedbackGenerator(style: haptic).impactOccurred()
         }
-
-        for indexPath in tableView.indexPathsForSelectedRows ?? [] {
-            tableView.deselectRow(at: indexPath, animated: true)
-        }
-
-        let content = action.content
-        switch content {
+        switch item.content {
+        case let .deferred(request):
+            request.retry()
+        case .unavailable:
+            break
+        case let .submenu(menu):
+            guard presentedViewController == nil, !isBeingPresented else { return }
+            tableView.selectRow(at: indexPath, animated: false, scrollPosition: .none)
+            let point = touchLocation.map { cell.convert($0, from: tableView) }
+                ?? CGPoint(x: cell.bounds.midX, y: -MenuLayout.offsetY)
+            if cell.present(menu: menu, anchorPoint: point) != nil {
+                forEachMenuInStack { $0.menuStackScaleFactor -= MenuLayout.stackScaleFactor }
+            }
         case let .action(action):
-            guard view.isUserInteractionEnabled else {
-                assertionFailure()
+            applySingleSelection(item)
+            if let operation = ChidoriAction.operation(for: action) {
+                executeAsyncAction(action, operation: operation)
                 return
             }
-            view.isUserInteractionEnabled = false
+            perform(keepingMenuOpen: action.chidoriKeepsMenuPresented, cell: cell) { [actionSender] in
+                action.execute(sender: actionSender)
+            }
+        case let .command(command):
+            guard let target = commandResponder?.target(forAction: command.action, withSender: command) as? UIResponder else { return }
+            target.validate(command)
+            guard !command.attributes.contains(.disabled), !command.attributes.contains(.hidden) else { return }
+            applySingleSelection(item)
+            perform(keepingMenuOpen: item.keepsMenuPresented, cell: cell) {
+                UIApplication.shared.sendAction(command.action, to: target, from: command, for: nil)
+            }
+        }
+    }
 
-            if action.chidoriKeepsMenuPresented {
-                action.execute()
-                view.isUserInteractionEnabled = true
-                tableView.reloadRows(at: [indexPath], with: .fade)
-                DispatchQueue.main.async { // so fade will work
-                    self.tableView.reloadData()
-                    self.tableView.visibleCells.forEach { $0.setNeedsLayout() }
-                    self.tableView.layoutIfNeeded()
-                    Spring.animate { self.updateMenuContainerFrame() }
-                }
-            } else {
-                presentingParent?.dismiss(animated: true) {
-                    action.execute()
-                }
-                debugAssertMenuDeallocated()
-            }
-        case let .submenu(menu):
-            let anchorPoint: CGPoint = if let touchLocation {
-                // Convert touch location to cell's coordinate system
-                cell.convert(touchLocation, from: tableView)
-            } else {
-                // Fallback to center of cell
-                CGPoint(
-                    x: cell.bounds.midX,
-                    y: cell.bounds.minY - MenuLayout.offsetY
-                )
-            }
-            cell.present(menu: menu, anchorPoint: anchorPoint)
-            forEachMenuInStack {
-                $0.menuStackScaleFactor -= MenuLayout.stackScaleFactor
+    private func perform(keepingMenuOpen: Bool, cell: UITableViewCell, action: @escaping () -> Void) {
+        isExecutingAction = true
+        if keepingMenuOpen {
+            action()
+            isExecutingAction = false
+            guard !hasEndedPresentation, !isBeingDismissed else { return }
+            reload()
+        } else {
+            cell.setHighlighted(true, animated: false)
+            // Cancelling every menu before dismissal prevents late async results resizing it mid-animation.
+            dismissEntireMenu(completion: action)
+        }
+    }
+
+    private func applySingleSelection(_ item: MenuContent) {
+        guard item.selectionGroup?.options.contains(.singleSelection) == true else { return }
+        for sibling in dataSource.flatMap(\.contents) where sibling.selectionGroup === item.selectionGroup {
+            switch sibling.content {
+            case let .action(action): action.state = sibling.element === item.element ? .on : .off
+            case let .command(command): command.state = sibling.element === item.element ? .on : .off
+            default: break
             }
         }
     }

@@ -9,21 +9,22 @@ import ChidoriMenu
 import SPIndicator
 import UIKit
 
+@MainActor
 enum AdvancedExamples {
     // MARK: - Deferred Menu Elements
 
     static let deferredMenu: MenuDefinition = .init(
         title: "Deferred Menu",
         menu: .init(children: [
-            UIDeferredMenuElement.uncached {
-                $0([
+            ChidoriDeferredMenu.uncached {
+                [
                     UIAction(title: "Dynamic Action 1", image: UIImage(systemName: "wind")) { _ in
                         showIndicator("Dynamic 1")
                     },
                     UIAction(title: "Dynamic Action 2", image: UIImage(systemName: "wind")) { _ in
                         showIndicator("Dynamic 2")
                     },
-                ])
+                ]
             },
         ])
     )
@@ -114,6 +115,7 @@ enum AdvancedExamples {
     ]
 }
 
+@MainActor
 private func showIndicator(_ message: String) {
     SPIndicatorView(title: message, preset: .done).present()
 }

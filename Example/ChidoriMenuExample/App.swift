@@ -33,8 +33,8 @@ struct ContentView: View {
 struct Content: UIViewControllerRepresentable {
     class ContentController: UIViewController, UITableViewDelegate, UITableViewDataSource {
         private enum Section: Int, CaseIterable {
-            case menuDefinitions
             case specialCases
+            case menuDefinitions
 
             var headerTitle: String? {
                 switch self {
@@ -54,6 +54,12 @@ struct Content: UIViewControllerRepresentable {
         private let cellIdentifier = "ContentCell"
         let tableView = UITableView(frame: .zero, style: .insetGrouped)
         private let specialCases: [SpecialCase] = [
+            .init(title: "Native Menu Comparison") {
+                MenuComparisonViewController()
+            },
+            .init(title: "Live Menus — Loading & Updates") {
+                MenuLifecycleViewController()
+            },
             .init(title: "Scroll Trigger Menu") {
                 ScrollMenuOnScrollViewController()
             },
@@ -67,7 +73,6 @@ struct Content: UIViewControllerRepresentable {
             tableView.register(UITableViewCell.self, forCellReuseIdentifier: cellIdentifier)
             view.addSubview(tableView)
 
-            ChidoriMenuConfiguration.accentColor = .systemPink
             ChidoriMenuConfiguration.backgroundColor = .systemBackground
             ChidoriMenuConfiguration.prefersLiquidGlass = true
             ChidoriMenuConfiguration.glassTintColor = nil // Use default tint
@@ -138,12 +143,9 @@ struct Content: UIViewControllerRepresentable {
                     ChidoriMenuConfiguration.suggestedWidth = nil
                 }
 
-                // Configure liquid glass tint for the liquid glass menu
-                if menuDefinition.title == "Liquid Glass Menu" {
-                    ChidoriMenuConfiguration.glassTintColor = .systemBlue.withAlphaComponent(0.5)
-                } else {
-                    ChidoriMenuConfiguration.glassTintColor = nil
-                }
+                ChidoriMenuConfiguration.glassTintColor = nil
+                ChidoriMenuConfiguration.glassStyle = .regular
+                ChidoriMenuConfiguration.prefersLiquidGlass = true
 
                 anchorView.present(menu: menuDefinition.menu)
                 anchorView.removeFromSuperview()

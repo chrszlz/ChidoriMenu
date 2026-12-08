@@ -13,6 +13,7 @@ struct MenuDefinition {
     let menu: UIMenu
 }
 
+@MainActor
 enum MenuRegistry {
     static let allMenus: [MenuDefinition] = EssentialTests.allTests + AdvancedExamples.allExamples
 }

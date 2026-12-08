@@ -8,27 +8,34 @@
 import UIKit
 
 extension ChidoriMenu: UITableViewDelegate, UITableViewDataSource {
+    public func scrollViewDidScroll(_: UIScrollView) {
+        updateHoverAppearance()
+    }
+
     func section(at indexPath: IndexPath) -> MenuSection? {
         section(at: indexPath.section)
     }
 
     func section(at index: Int) -> MenuSection? {
-        dataSource[index].section
+        guard dataSource.indices.contains(index) else { return nil }
+        return dataSource[index].section
     }
 
     func item(at indexPath: IndexPath) -> MenuContent? {
-        dataSource[indexPath.section].contents[indexPath.row]
+        guard dataSource.indices.contains(indexPath.section),
+              dataSource[indexPath.section].contents.indices.contains(indexPath.row) else { return nil }
+        return dataSource[indexPath.section].contents[indexPath.row]
     }
 
-    func numberOfSections(in _: UITableView) -> Int {
+    public func numberOfSections(in _: UITableView) -> Int {
         dataSource.count
     }
 
-    func tableView(_: UITableView, numberOfRowsInSection section: Int) -> Int {
+    public func tableView(_: UITableView, numberOfRowsInSection section: Int) -> Int {
         dataSource[section].contents.count
     }
 
-    func tableView(_: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+    public func tableView(_: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         cell(forRowAtIndex: indexPath, dataSource: dataSource) ?? UITableViewCell()
     }
 
@@ -41,99 +48,72 @@ extension ChidoriMenu: UITableViewDelegate, UITableViewDataSource {
             for: indexPath
         ) as! Cell
         cell.sectionHasAnyIcon = section.hasAnyIcon
-        switch item.content {
-        case let .action(action):
-            cell.title = action.title
-            cell.icon = action.image
-            cell.isDestructive = action.attributes.contains(.destructive)
-            cell.isDisabled = action.chidoriIsDisabled
-            switch action.state {
-            case .on: cell.trailingAccessory = .checkmark
-            case .mixed: cell.trailingAccessory = .detailButton
-            default: cell.trailingAccessory = .none
-            }
-            cell.trailingIconView.tintColor = .label
-        case let .submenu(menu):
-            cell.title = menu.title
-            cell.icon = menu.image
-            cell.isDestructive = menu.options.contains(.destructive)
-            cell.isDisabled = menu.chidoriIsDisabled
-            cell.trailingAccessory = .disclosureIndicator
-            cell.trailingIconView.tintColor = .label
-        }
-        if section.title.isEmpty, indexPath.row == 0, indexPath.section == 0 {
-            cell.topSep.isHidden = true
-        } else {
-            cell.topSep.isHidden = false
-        }
+        cell.menuHasAnyState = menuHasAnyState
+        cell.title = item.title
+        cell.subtitle = item.subtitle
+        cell.showsSubmenu = item.isSubmenu
+        cell.icon = item.image
+        cell.isDestructive = item.attributes.contains(.destructive)
+        cell.isDisabled = item.isDisabled
+        cell.state = item.state
+        cell.isLoading = item.isLoading
         return cell
     }
 
-    func tableView(_ tableView: UITableView, viewForFooterInSection section: Int) -> UIView? {
+    public func tableView(_ tableView: UITableView, viewForFooterInSection section: Int) -> UIView? {
         if section == tableView.numberOfSections - 1 { return nil }
         let footerView = UIView(frame: .zero)
-        footerView.backgroundColor = ChidoriMenu.dimmingSectionSepratorColor
+        let line = UIView()
+        line.backgroundColor = .label.withAlphaComponent(0.14)
+        line.translatesAutoresizingMaskIntoConstraints = false
+        footerView.addSubview(line)
+        NSLayoutConstraint.activate([
+            line.leadingAnchor.constraint(equalTo: footerView.leadingAnchor, constant: MenuLayout.horizontalPadding - 4),
+            line.trailingAnchor.constraint(equalTo: footerView.trailingAnchor, constant: -MenuLayout.horizontalPadding + 4),
+            line.centerYAnchor.constraint(equalTo: footerView.centerYAnchor),
+            line.heightAnchor.constraint(equalToConstant: 1 / max(1, traitCollection.displayScale)),
+        ])
         return footerView
     }
 
-    func tableView(_ tableView: UITableView, heightForFooterInSection section: Int) -> CGFloat {
+    public func tableView(_ tableView: UITableView, heightForFooterInSection section: Int) -> CGFloat {
         if section == tableView.numberOfSections - 1 { return 0 }
-        return ChidoriMenu.dimmingSectionSepratorHeight
+        return MenuLayout.sectionSpacing
     }
 
-    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        guard let action = item(at: indexPath) else { return }
-
-        switch action.content {
-        case let .action(action):
-            if action.chidoriIsDisabled {
-                tableView.deselectRow(at: indexPath, animated: true)
-                return
-            }
-        case let .submenu(menu):
-            if menu.chidoriIsDisabled {
-                tableView.deselectRow(at: indexPath, animated: true)
-                return
-            }
+    public func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        guard let item = item(at: indexPath), !item.isDisabled else {
+            tableView.deselectRow(at: indexPath, animated: false)
+            return
         }
-
-        executeAction(indexPath, touchLocation: nil) // TODO: Better touch location
+        executeAction(indexPath)
     }
 
-    func tableView(_: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat {
+    public func tableView(_: UITableView, willSelectRowAt indexPath: IndexPath) -> IndexPath? {
+        item(at: indexPath)?.isDisabled == false ? indexPath : nil
+    }
+
+    public func tableView(_: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat {
         guard let item = item(at: indexPath),
               let section = section(at: indexPath)
         else {
             return UITableView.automaticDimension
         }
 
-        let menuWidth = width
-
-        let titleX: CGFloat = if section.hasAnyIcon {
-            MenuLayout.horizontalPadding + MenuLayout.iconSize + MenuLayout.spacing
-        } else {
-            MenuLayout.horizontalPadding
+        let availableTextWidth = MenuLayout.textWidth(
+            menuWidth: width, hasIcon: section.hasAnyIcon,
+            hasStates: menuHasAnyState, hasSubmenu: item.isSubmenu
+        )
+        func height(_ text: String, font: UIFont) -> CGFloat {
+            (text as NSString).boundingRect(
+                with: CGSize(width: availableTextWidth, height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                attributes: [.font: font], context: nil
+            ).height.rounded(.up)
         }
-
-        let trailingIconSpace: CGFloat = switch item.content {
-        case let .action(action):
-            action.state != .off ? MenuLayout.iconSize + MenuLayout.spacing : 0
-        case .submenu:
-            MenuLayout.iconSize + MenuLayout.spacing
-        }
-
-        let availableTextWidth = menuWidth - titleX - MenuLayout.horizontalPadding - trailingIconSpace
-
-        let font = UIFont.preferredFont(forTextStyle: .body)
-        let textHeight = (item.title as NSString).boundingRect(
-            with: CGSize(width: availableTextWidth, height: .greatestFiniteMagnitude),
-            options: [.usesLineFragmentOrigin, .usesFontLeading],
-            attributes: [.font: font],
-            context: nil
-        ).height
-
-        let rowHeight = max(textHeight + ChidoriMenu.verticalPadding * 2, ChidoriMenu.minRowHeight)
-        return rowHeight
+        let titleHeight = height(item.title, font: MenuLayout.titleFont(compatibleWith: traitCollection))
+        let subtitleHeight = item.subtitle.flatMap { $0.isEmpty ? nil : height($0, font: MenuLayout.subtitleFont(compatibleWith: traitCollection)) } ?? 0
+        return max(titleHeight + subtitleHeight + MenuLayout.verticalPadding * 2, MenuLayout.minRowHeight)
     }
 
     func updateMenuContainerFrame() {
@@ -144,7 +124,6 @@ extension ChidoriMenu: UITableViewDelegate, UITableViewDataSource {
 
         let applySize: (CGSize) -> Void = { size in
             self.view.bounds.size = size
-            self.view.frame.size = size
             self.view.setNeedsLayout()
             self.view.layoutIfNeeded()
         }
@@ -172,29 +151,37 @@ extension ChidoriMenu: UITableViewDelegate, UITableViewDataSource {
         applySize(.init(width: menuWidth, height: clampedHeight))
 
         let newFrame = controller.frameOfPresentedViewInContainerView
-        view.frame = newFrame
-        controller.presentedView?.frame = newFrame
+        view.bounds.size = newFrame.size
+        view.center = CGPoint(x: newFrame.midX, y: newFrame.midY)
         anchor(to: newFrame)
 
         containerView.setNeedsLayout()
         containerView.layoutIfNeeded()
     }
 
-    func tableView(_: UITableView, heightForHeaderInSection sectionIndex: Int) -> CGFloat {
+    public func tableView(_: UITableView, heightForHeaderInSection sectionIndex: Int) -> CGFloat {
         guard let section = section(at: sectionIndex) else {
             return 0
         }
         if section.title.isEmpty { return 0 }
-        return UIFont.preferredFont(forTextStyle: .footnote).lineHeight + 8
+        let textWidth = MenuLayout.textWidth(menuWidth: width, hasIcon: false,
+                                             hasStates: menuHasAnyState, hasSubmenu: false)
+        let height = (section.title as NSString).boundingRect(
+            with: CGSize(width: textWidth, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: UIFont.preferredFont(forTextStyle: .footnote)], context: nil
+        ).height.rounded(.up)
+        return height + 8
     }
 
-    func tableView(_: UITableView, viewForHeaderInSection sectionIndex: Int) -> UIView? {
+    public func tableView(_: UITableView, viewForHeaderInSection sectionIndex: Int) -> UIView? {
         guard let section = section(at: sectionIndex) else {
             return nil
         }
         if section.title.isEmpty { return nil }
         let cell = HeaderCell()
         cell.titleLabel.text = section.title
+        cell.menuHasAnyState = menuHasAnyState
         return cell
     }
 }

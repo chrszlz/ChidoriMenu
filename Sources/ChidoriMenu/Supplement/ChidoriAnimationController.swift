@@ -7,11 +7,7 @@
 
 import UIKit
 
-private typealias ChidoriDelegateProtocol = AnyObject
-    & UIViewControllerAnimatedTransitioning
-    & UIViewControllerInteractiveTransitioning
-
-class ChidoriAnimationController: NSObject, ChidoriDelegateProtocol {
+class ChidoriAnimationController: NSObject, MenuTransitionController {
     enum AnimationControllerType { case presentation, dismissal }
 
     let type: AnimationControllerType
@@ -26,12 +22,8 @@ class ChidoriAnimationController: NSObject, ChidoriDelegateProtocol {
     func transitionDuration(
         using _: UIViewControllerContextTransitioning?
     ) -> TimeInterval {
-        switch type {
-        case .presentation:
-            0.35
-        case .dismissal:
-            0.25
-        }
+        if UIAccessibility.isReduceMotionEnabled { return MenuMotion.reducedMotionDuration }
+        return type == .presentation ? MenuMotion.presentationDuration : MenuMotion.dismissalDuration
     }
 
     func startInteractiveTransition(
@@ -58,10 +50,6 @@ class ChidoriAnimationController: NSObject, ChidoriDelegateProtocol {
 
         switch type {
         case .presentation:
-            if let menu = transitionContext.viewController(
-                forKey: .to
-            ) as? ChidoriMenu { transitionContext.containerView.addSubview(menu.view) }
-
             if let presentingController = transitionContext.viewController(
                 forKey: .from
             ) { presentingController.view.tintAdjustmentMode = .dimmed }
@@ -80,18 +68,21 @@ class ChidoriAnimationController: NSObject, ChidoriDelegateProtocol {
         if let animator { return animator }
 
         let duration = transitionDuration(using: context)
-        let propertyAnimator = UIViewPropertyAnimator(
-            duration: duration,
-            timingParameters: UISpringTimingParameters(
-                dampingRatio: 0.75,
-                initialVelocity: .init(dx: 0.9, dy: 0.9)
-            )
-        )
+        let isPresenting = type == .presentation
+        let reducedMotion = UIAccessibility.isReduceMotionEnabled
+        let propertyAnimator: UIViewPropertyAnimator
+        #if targetEnvironment(macCatalyst)
+            propertyAnimator = UIViewPropertyAnimator(duration: duration, curve: .easeOut)
+        #else
+            if isPresenting && !reducedMotion {
+                propertyAnimator = UIViewPropertyAnimator(duration: duration, dampingRatio: 0.82)
+            } else {
+                propertyAnimator = UIViewPropertyAnimator(duration: duration, curve: .easeInOut)
+            }
+        #endif
 
         propertyAnimator.isInterruptible = true
         propertyAnimator.isUserInteractionEnabled = true
-
-        let isPresenting = type == .presentation
 
         guard let menu = (
             isPresenting
@@ -101,38 +92,47 @@ class ChidoriAnimationController: NSObject, ChidoriDelegateProtocol {
             preconditionFailure()
         }
 
-        let finalFrame = context.finalFrame(for: menu)
-        menu.view.frame = finalFrame
-        switch isPresenting {
-        case true: menu.anchor(to: finalFrame)
-        case false: menu.removeAnchor()
+        if isPresenting {
+            context.containerView.addSubview(menu.view)
+            let finalFrame = context.finalFrame(for: menu)
+            menu.view.frame = finalFrame
+            menu.anchor(to: finalFrame)
+            menu.view.layoutIfNeeded()
+        } else {
+            menu.removeAnchor()
         }
 
-        let translationRequired: CGVector = .init(
-            dx: 0,
-            dy: menu.view.frame.height * -0.1
-        )
+        // Preserve stacked-menu scale. On iOS, expand from and settle toward
+        // the trigger, with bounded travel even for tall menus near screen edges.
+        let restingTransform = menu.view.transform
+        let scale = isPresenting ? MenuMotion.openingScale : MenuMotion.closingScale
+        let offset: CGPoint
+        #if targetEnvironment(macCatalyst)
+            offset = CGPoint(x: 0, y: isPresenting ? MenuMotion.openingOffset : 0)
+        #else
+            let anchor = context.containerView.convert(menu.anchorPoint, from: context.containerView.window)
+            let deltaX = max(-menu.view.bounds.width / 2, min(menu.view.bounds.width / 2, anchor.x - menu.view.center.x))
+            let deltaY = max(-menu.view.bounds.height / 2, min(menu.view.bounds.height / 2, anchor.y - menu.view.center.y))
+            offset = CGPoint(x: deltaX * (1 - scale), y: deltaY * (1 - scale))
+        #endif
+        let collapsedTransform = reducedMotion ? restingTransform : CGAffineTransform(
+            translationX: offset.x, y: offset.y
+        ).scaledBy(x: scale, y: scale).concatenating(restingTransform)
 
-        let initialAlpha: CGFloat = isPresenting ? 0.0 : 1.0
-        let finalAlpha: CGFloat = isPresenting ? 1.0 : 0.0
-
-        let transform = CGAffineTransform(
-            translationX: translationRequired.dx,
-            y: translationRequired.dy
-        ).scaledBy(x: 0.9, y: 0.9)
-        let initialTransform = isPresenting ? transform : .identity
-        let finalTransform = isPresenting ? .identity : transform
-
-        menu.view.transform = initialTransform
-            .concatenating(menu.view.transform)
-        menu.view.alpha = initialAlpha
+        let animatingGlass = menu.animatesGlassMaterial
+        menu.view.transform = isPresenting ? collapsedTransform : restingTransform
+        menu.setTransitionVisible(!isPresenting, animatingGlass: animatingGlass)
 
         propertyAnimator.addAnimations {
-            menu.view.transform = finalTransform
-            menu.view.alpha = finalAlpha
+            menu.view.transform = isPresenting ? restingTransform : collapsedTransform
+            menu.setTransitionVisible(isPresenting, animatingGlass: animatingGlass)
         }
 
         propertyAnimator.addCompletion { _ in
+            if isPresenting != context.transitionWasCancelled {
+                menu.view.transform = restingTransform
+                menu.setTransitionVisible(true, animatingGlass: animatingGlass)
+            }
             context.completeTransition(!context.transitionWasCancelled)
             self.animator = nil
         }

@@ -7,21 +7,47 @@
 
 import UIKit
 
-class ChidoriMenu: UIViewController {
+/// A presented menu that supports rebuilding its content while it remains open.
+@MainActor
+public final class ChidoriMenu: UIViewController {
     let tableView: UITableView
     var dataSource: DataSourceContents = []
+    var menuHasAnyState: Bool {
+        dataSource.contains { section in
+            section.contents.contains { item in
+                item.state != .off
+            }
+        }
+    }
+    private var hoverLocation: CGPoint?
 
-    let menu: UIMenu
+    public private(set) var menu: UIMenu
+    var menuProvider: (() -> UIMenu)?
+    weak var actionSender: UIControl?
+    weak var commandResponder: UIResponder?
+    var isExecutingAction = false
+    var actionTask: Task<Void, Never>?
+    var actionLifetime: ChidoriActionLifetime = .menu
+    var actionGeneration = UUID()
+    var runningActionID: UIAction.Identifier?
+    var failedActionID: UIAction.Identifier?
+    var hasEndedPresentation = false
+    var isUpdatingDataSource = false
+    var activeDeferredSources = Set<ObjectIdentifier>()
+    var deferredRequests: [ObjectIdentifier: (source: DeferredMenuSource, request: DeferredMenuRequest, subscription: UUID)] = [:]
+    var legacyResolvedMenus: [ObjectIdentifier: UIMenu] = [:]
     let anchorPoint: CGPoint
 
     let backgroundView = UIView()
     let shadowView = UIView()
     private var glassEffectView: UIVisualEffectView?
+    private var glassEffect: UIVisualEffect?
+    private var swiftUIGlassController: UIViewController?
     private var chromeContentView: UIView { glassEffectView?.contentView ?? backgroundView }
     let panGestureRecognizer: UIPanGestureRecognizer = .init()
 
-    var transitionController: ChidoriAnimationController?
-    private var resolvedWidth: CGFloat?
+    var transitionController: (any MenuTransitionController)?
+    var resolvedWidth: CGFloat?
     private var externalGestureObservations: [NSKeyValueObservation] = []
     private var hasScheduledDismissalForExternalGesture = false
 
@@ -70,18 +96,20 @@ class ChidoriMenu: UIViewController {
     }
 
     var menuStackScaleFactor: CGFloat = 1.0 {
-        didSet { Spring.animate { [self] in
-            let factor = menuStackScaleFactor
-            view.transform = CGAffineTransform(scaleX: factor, y: factor)
-            view.layoutIfNeeded()
-        } }
+        didSet {
+            UIView.animate(withDuration: MenuMotion.stackDuration, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
+                let factor = UIAccessibility.isReduceMotionEnabled ? 1 : self.menuStackScaleFactor
+                self.view.transform = CGAffineTransform(scaleX: factor, y: factor)
+            }
+        }
     }
 
-    required init(menu: UIMenu, anchorPoint: CGPoint) {
+    public init(menu: UIMenu, anchorPoint: CGPoint) {
         self.menu = menu
         self.anchorPoint = anchorPoint
 
-        tableView = TableView(frame: .zero, style: .plain)
+        tableView = UITableView(frame: .zero, style: .plain)
 
         tableView.register(Cell.self, forCellReuseIdentifier: String(describing: Cell.self))
         tableView.rowHeight = UITableView.automaticDimension
@@ -96,12 +124,13 @@ class ChidoriMenu: UIViewController {
     }
 
     @available(*, unavailable)
-    required init?(coder _: NSCoder) { fatalError() }
+    public required init?(coder _: NSCoder) { fatalError() }
 
-    override func viewDidLoad() {
+    public override func viewDidLoad() {
         super.viewDidLoad()
 
         view.backgroundColor = .clear
+        view.accessibilityViewIsModal = true
         view.layer.masksToBounds = false
         view.translatesAutoresizingMaskIntoConstraints = false
 
@@ -113,12 +142,29 @@ class ChidoriMenu: UIViewController {
             }
         }.cgColor
         shadowView.layer.shadowOpacity = 1
-        shadowView.layer.shadowOffset = .zero
-        shadowView.layer.shadowRadius = 8
+        shadowView.layer.shadowOffset = CGSize(width: 0, height: 8)
+        shadowView.layer.shadowRadius = 20
         shadowView.layer.cornerRadius = MenuLayout.cornerRadius
         view.addSubview(shadowView)
 
         configureBackgroundChrome()
+        NotificationCenter.default.addObserver(self, selector: #selector(reduceTransparencyChanged),
+                                               name: UIAccessibility.reduceTransparencyStatusDidChangeNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(actionOperationChanged(_:)),
+                                               name: MenuActionOperation.stateDidChange, object: nil)
+        registerForTraitChanges([
+            UITraitUserInterfaceStyle.self,
+            UITraitAccessibilityContrast.self,
+            UITraitPreferredContentSizeCategory.self,
+        ]) { (menu: ChidoriMenu, previousTraits: UITraitCollection) in
+            menu.backgroundView.layer.borderColor = UIColor.label.withAlphaComponent(0.14)
+                .resolvedColor(with: menu.traitCollection).cgColor
+            if previousTraits.preferredContentSizeCategory != menu.traitCollection.preferredContentSizeCategory {
+                menu.resolvedWidth = nil
+                menu.tableView.reloadData()
+                menu.updateMenuContainerFrame()
+            }
+        }
 
         tableView.separatorInset = .zero
         tableView.contentInset = .zero
@@ -127,20 +173,21 @@ class ChidoriMenu: UIViewController {
         tableView.backgroundColor = .clear
         tableView.allowsMultipleSelection = false
         tableView.allowsSelection = true
-        if #available(iOS 14.0, macCatalyst 14.0, *) {
-            tableView.selectionFollowsFocus = true
-        }
-        if #available(iOS 15.0, macCatalyst 15.0, *) {
-            tableView.allowsFocus = false
-            tableView.sectionHeaderTopPadding = Self.sectionTopPadding
-        }
+        tableView.selectionFollowsFocus = true
+        tableView.allowsFocus = false
+        tableView.sectionHeaderTopPadding = 0
         tableView.verticalScrollIndicatorInsets = UIEdgeInsets(
             top: MenuLayout.cornerRadius,
             left: 0.0,
             bottom: MenuLayout.cornerRadius,
             right: 0.0
         )
-        chromeContentView.addSubview(tableView)
+        if swiftUIGlassController == nil { chromeContentView.addSubview(tableView) }
+
+        // Padding is part of the measured content so long menus still scroll correctly.
+        tableView.tableHeaderView = UIView(frame: CGRect(x: 0, y: 0, width: 1, height: MenuLayout.outerPadding))
+        tableView.tableFooterView = UIView(frame: CGRect(x: 0, y: 0, width: 1, height: MenuLayout.outerPadding))
+        tableView.addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hovered(_:))))
 
         tableView.estimatedSectionHeaderHeight = 0.0
         tableView.estimatedRowHeight = 0.0
@@ -156,7 +203,7 @@ class ChidoriMenu: UIViewController {
         updateDataSource()
     }
 
-    override func viewWillAppear(_ animated: Bool) {
+    public override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
 
         if let haptic = ChidoriMenuConfiguration.hapticFeedback {
@@ -164,15 +211,19 @@ class ChidoriMenu: UIViewController {
         }
     }
 
-    override func viewDidAppear(_ animated: Bool) {
+    public override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         transitionController = nil
-        tableView.becomeFirstResponder()
+        becomeFirstResponder()
+        UIAccessibility.post(notification: .screenChanged, argument: tableView)
         startMonitoringExternalGestures()
     }
 
-    override func viewWillDisappear(_ animated: Bool) {
+    public override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        if isBeingDismissed || presentingParent?.isBeingDismissed == true { endPresentationTree() }
+        hoverLocation = nil
+        updateHoverAppearance()
         stopMonitoringExternalGestures()
     }
 
@@ -189,7 +240,15 @@ class ChidoriMenu: UIViewController {
         dismiss(animated: true)
     }
 
-    override open func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+    public override var canBecomeFirstResponder: Bool { true }
+
+    public override func accessibilityPerformEscape() -> Bool {
+        guard !hasEndedPresentation else { return false }
+        escapePressed()
+        return true
+    }
+
+    public override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         for press in presses {
             guard let key = press.key else { continue }
             if key.keyCode == .keyboardEscape {
@@ -200,29 +259,38 @@ class ChidoriMenu: UIViewController {
         super.pressesBegan(presses, with: event)
     }
 
-    override var preferredContentSize: CGSize {
+    public override var preferredContentSize: CGSize {
         get {
             CGSize(width: width, height: height)
         }
         set { assertionFailure() }
     }
 
-    override func viewDidLayoutSubviews() {
+    public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
 
-        if let anchorViewToFrame { view.frame = anchorViewToFrame }
+        if let anchorViewToFrame {
+            // Setting frame during a scale animation changes the underlying bounds
+            // and cancels the visual scale. Keep the untransformed geometry stable.
+            view.bounds.size = anchorViewToFrame.size
+            view.center = CGPoint(x: anchorViewToFrame.midX, y: anchorViewToFrame.midY)
+        }
 
         shadowView.frame = view.bounds
         backgroundView.frame = view.bounds
-        glassEffectView?.frame = backgroundView.bounds
-        let contentFrame = chromeContentView.bounds
         tableView.separatorStyle = .none
-        tableView.frame = .init(
-            x: contentFrame.minX,
-            y: contentFrame.minY,
-            width: contentFrame.width,
-            height: contentFrame.height
-        )
+        if let swiftUIGlassController {
+            swiftUIGlassController.view.frame = backgroundView.bounds
+            #if !targetEnvironment(macCatalyst)
+                if #available(iOS 26.0, *), let host = swiftUIGlassHost {
+                    host.updateLayout(size: view.bounds.size, anchor: view.convert(anchorPoint, from: view.window))
+                    host.view.layoutIfNeeded()
+                }
+            #endif
+        } else {
+            glassEffectView?.frame = backgroundView.bounds
+            tableView.frame = chromeContentView.bounds
+        }
 
         shadowView.layer.shadowPath = UIBezierPath(
             roundedRect: .init(
@@ -239,7 +307,13 @@ class ChidoriMenu: UIViewController {
         panGestureRecognizer.isEnabled = !isTableViewNotFullyVisible
     }
 
-    override func dismiss(animated flag: Bool, completion: (() -> Void)? = nil) {
+    public override func dismiss(animated flag: Bool, completion: (() -> Void)? = nil) {
+        endPresentationTree()
+        if let parent = presentingViewController as? ChidoriMenu {
+            for indexPath in parent.tableView.indexPathsForSelectedRows ?? [] {
+                parent.tableView.deselectRow(at: indexPath, animated: false)
+            }
+        }
         var superController: UIViewController? = presentingViewController
         while let menu = superController as? ChidoriMenu {
             menu.menuStackScaleFactor = min(1.0, menu.menuStackScaleFactor + MenuLayout.stackScaleFactor)
@@ -248,9 +322,48 @@ class ChidoriMenu: UIViewController {
         super.dismiss(animated: flag, completion: completion)
     }
 
+    /// Rebuilds the visible menu. Uncached deferred providers run again; successful cached
+    /// results survive unless explicitly invalidated. Supply a replacement to change the tree.
+    /// Open child menus close because their rows may no longer belong to the new tree.
+    public func reload(menu replacement: UIMenu? = nil, invalidatingCachedDeferredElements: Bool = false) {
+        guard !hasEndedPresentation else { return }
+        cancelRunningAction()
+        failedActionID = nil
+        if let child = presentedViewController as? ChidoriMenu {
+            child.dismiss(animated: false)
+        }
+        cancelDeferredRequests(invalidatingCache: invalidatingCachedDeferredElements)
+        legacyResolvedMenus.removeAll()
+        if let replacement {
+            menu = replacement
+            menuProvider = nil
+        } else if let menuProvider {
+            menu = menuProvider()
+        }
+        guard isViewLoaded else { return }
+        updateDataSource()
+        dismissIfEmpty()
+    }
+
+    func endPresentationTree() {
+        hasEndedPresentation = true
+        cancelRunningAction()
+        cancelDeferredRequests()
+        (presentedViewController as? ChidoriMenu)?.endPresentationTree()
+    }
+
+    deinit {
+        if actionLifetime == .menu { actionTask?.cancel() }
+        let entries = Array(deferredRequests.values)
+        Task { @MainActor in
+            for entry in entries { entry.request.unsubscribe(entry.subscription) }
+        }
+    }
+
     func dismissIfEmpty() {
         let count = dataSource.reduce(0) { $0 + $1.contents.count }
-        guard count <= 0 else { return }
+        guard count == 0, !hasEndedPresentation, presentingViewController != nil else { return }
+        if isBeingPresented { return } // The presentation completion checks again.
         dismiss(animated: true)
     }
 
@@ -285,7 +398,9 @@ class ChidoriMenu: UIViewController {
 
         externalPanRecognizers.forEach { recognizer in
             let observation = recognizer.observe(\UIPanGestureRecognizer.state, options: [.initial, .new]) { [weak self] recognizer, _ in
-                self?.handleExternalPanStateChange(recognizer)
+                Task { @MainActor [weak self] in
+                    self?.handleExternalPanStateChange(recognizer)
+                }
             }
             externalGestureObservations.append(observation)
         }
@@ -344,7 +459,7 @@ class ChidoriMenu: UIViewController {
         guard !hasScheduledDismissalForExternalGesture else { return }
         hasScheduledDismissalForExternalGesture = true
 
-        DispatchQueue.main.async { [weak self] in
+        Task { @MainActor [weak self] in
             guard let self else { return }
             self.stopMonitoringExternalGestures()
             if let presenter = self.presentingParent {
@@ -355,66 +470,56 @@ class ChidoriMenu: UIViewController {
         }
     }
 
-    private func calculateMenuWidth() -> CGFloat {
-        if let suggestedWidth = ChidoriMenuConfiguration.suggestedWidth {
-            return suggestedWidth
+    @objc private func hovered(_ gesture: UIHoverGestureRecognizer) {
+        switch gesture.state {
+        case .began, .changed:
+            hoverLocation = gesture.location(in: view)
+        default:
+            hoverLocation = nil
         }
-
-        let minWidth: CGFloat = 200
-        let maxWidth: CGFloat = 320
-
-        var maxContentWidth: CGFloat = minWidth
-
-        for section in dataSource {
-            for content in section.contents {
-                switch content.content {
-                case let .action(action):
-                    let textWidth = calculateTextWidth(for: action.title)
-                    var itemWidth = MenuLayout.horizontalPadding * 2 + textWidth
-
-                    // Add icon space if present
-                    if action.image != nil {
-                        itemWidth += MenuLayout.iconSize + MenuLayout.spacing
-                    }
-
-                    // Add trailing icon space if present
-                    if action.chidoriKeepsMenuPresented || action.state != .off {
-                        itemWidth += MenuLayout.iconSize + MenuLayout.spacing
-                    }
-
-                    maxContentWidth = max(maxContentWidth, itemWidth)
-
-                case let .submenu(menu):
-                    let textWidth = calculateTextWidth(for: menu.title)
-                    var itemWidth = MenuLayout.horizontalPadding * 2 + textWidth
-
-                    // Add icon space if present
-                    if menu.image != nil {
-                        itemWidth += MenuLayout.iconSize + MenuLayout.spacing
-                    }
-
-                    // Always add trailing icon for submenus
-                    itemWidth += MenuLayout.iconSize + MenuLayout.spacing
-
-                    maxContentWidth = max(maxContentWidth, itemWidth)
-                }
-            }
-        }
-
-        let screenWidth = UIScreen.main.bounds.width
-        let availableWidth = screenWidth - 64 // 32 padding on each side
-
-        let calculatedWidth = maxContentWidth + 32
-        let finalWidth = min(calculatedWidth, availableWidth)
-
-        return min(max(finalWidth, minWidth), maxWidth)
+        updateHoverAppearance()
     }
 
-    private func calculateTextWidth(for text: String) -> CGFloat {
-        let font = UIFont.preferredFont(forTextStyle: .body)
-        let attributes = [NSAttributedString.Key.font: font]
-        let size = (text as NSString).size(withAttributes: attributes)
-        return size.width
+    func updateHoverAppearance() {
+        let indexPath = hoverLocation.flatMap {
+            tableView.indexPathForRow(at: tableView.convert($0, from: view))
+        }
+        if hoverLocation != nil {
+            for selected in tableView.indexPathsForSelectedRows ?? [] where selected != indexPath {
+                tableView.deselectRow(at: selected, animated: false)
+            }
+        }
+        for case let cell as Cell in tableView.visibleCells {
+            cell.isHovered = indexPath != nil && tableView.indexPath(for: cell) == indexPath
+        }
+    }
+
+    func clearHoverSelection() {
+        hoverLocation = nil
+        updateHoverAppearance()
+    }
+
+    private func calculateMenuWidth() -> CGFloat {
+        let container = presentationController?.containerView
+        let containerWidth = container?.bounds.width
+            ?? presentingViewController?.view.window?.bounds.width
+            ?? presentingParent?.view.bounds.width ?? 384
+        let safeArea = container?.safeAreaInsets ?? .zero
+        let availableWidth = max(1, containerWidth - safeArea.left - safeArea.right - 20)
+        if let suggestedWidth = ChidoriMenuConfiguration.suggestedWidth, suggestedWidth.isFinite {
+            return min(max(1, suggestedWidth), availableWidth)
+        }
+        var contentWidth = MenuLayout.minimumWidth
+        for section in dataSource {
+            for item in section.contents {
+                let titleWidth = (item.title as NSString).size(withAttributes: [.font: MenuLayout.titleFont(compatibleWith: traitCollection)]).width
+                let subtitleWidth = ((item.subtitle ?? "") as NSString).size(withAttributes: [.font: MenuLayout.subtitleFont(compatibleWith: traitCollection)]).width
+                let leading = MenuLayout.titleLeading(hasIcon: section.section.hasAnyIcon, hasStates: menuHasAnyState)
+                let trailing = MenuLayout.horizontalPadding + (item.isSubmenu ? MenuLayout.accessorySize + MenuLayout.spacing : 0)
+                contentWidth = max(contentWidth, max(titleWidth, subtitleWidth) + leading + trailing)
+            }
+        }
+        return min(contentWidth.rounded(.up), 320, availableWidth)
     }
 
     private func configureBackgroundChrome() {
@@ -422,19 +527,68 @@ class ChidoriMenu: UIViewController {
         backgroundView.layer.masksToBounds = true
         backgroundView.layer.cornerRadius = MenuLayout.cornerRadius
         backgroundView.layer.cornerCurve = .continuous
+        backgroundView.layer.borderWidth = 0.5
+        backgroundView.layer.borderColor = UIColor.label.withAlphaComponent(0.14).resolvedColor(with: traitCollection).cgColor
         view.addSubview(backgroundView)
 
-        guard ChidoriMenuConfiguration.prefersLiquidGlass else { return }
+        updateBackgroundMaterial(reduceTransparency: UIAccessibility.isReduceTransparencyEnabled)
+    }
+
+    @objc private func reduceTransparencyChanged() {
+        updateBackgroundMaterial(reduceTransparency: UIAccessibility.isReduceTransparencyEnabled)
+    }
+
+    func updateBackgroundMaterial(reduceTransparency: Bool) {
+        backgroundView.layer.masksToBounds = true
+        backgroundView.layer.borderWidth = 0.5
+        shadowView.layer.shadowOpacity = 1
+        if reduceTransparency || !ChidoriMenuConfiguration.prefersLiquidGlass {
+            // Reparent before removing the effect, preserving the table and its focus/state.
+            backgroundView.addSubview(tableView)
+            if let swiftUIGlassController {
+                #if !targetEnvironment(macCatalyst)
+                    if #available(iOS 26.0, *) { swiftUIGlassHost?.finishPendingTransition() }
+                #endif
+                swiftUIGlassController.willMove(toParent: nil)
+                swiftUIGlassController.view.removeFromSuperview()
+                swiftUIGlassController.removeFromParent()
+                self.swiftUIGlassController = nil
+            }
+            glassEffectView?.removeFromSuperview()
+            glassEffectView = nil
+            glassEffect = nil
+            let color: UIColor = reduceTransparency ? .systemBackground : ChidoriMenuConfiguration.backgroundColor
+            backgroundView.backgroundColor = color
+            shadowView.backgroundColor = color
+            view.setNeedsLayout()
+            return
+        }
+
+        #if !targetEnvironment(macCatalyst)
+            if #available(iOS 26.0, *) {
+                if swiftUIGlassController == nil {
+                    let host = MenuGlassHostingController(tableView: tableView)
+                    addChild(host)
+                    backgroundView.addSubview(host.view)
+                    host.didMove(toParent: self)
+                    swiftUIGlassController = host
+                }
+                backgroundView.backgroundColor = .clear
+                backgroundView.layer.masksToBounds = false
+                backgroundView.layer.borderWidth = 0
+                shadowView.backgroundColor = .clear
+                shadowView.layer.shadowOpacity = 0
+                view.setNeedsLayout()
+                return
+            }
+        #endif
 
         if #available(iOS 26.0, macCatalyst 26.0, *), glassEffectView == nil {
-            let effectStyle: UIGlassEffect.Style = .clear
+            let effectStyle: UIGlassEffect.Style = ChidoriMenuConfiguration.glassStyle == .clear ? .clear : .regular
             let glassEffect = UIGlassEffect(style: effectStyle)
-            if let tint = ChidoriMenuConfiguration.glassTintColor {
-                glassEffect.tintColor = tint
-            } else {
-                glassEffect.tintColor = ChidoriMenuConfiguration.backgroundColor.withAlphaComponent(0.75)
-            }
-            glassEffect.isInteractive = true
+            glassEffect.tintColor = ChidoriMenuConfiguration.glassTintColor
+            // Individual rows provide feedback; the whole surface should not glow on press.
+            glassEffect.isInteractive = false
 
             let effectView = UIVisualEffectView(effect: glassEffect)
             effectView.frame = backgroundView.bounds
@@ -442,13 +596,48 @@ class ChidoriMenu: UIViewController {
             effectView.layer.cornerRadius = MenuLayout.cornerRadius
             effectView.layer.cornerCurve = .continuous
             effectView.layer.masksToBounds = true
+            // Catalyst retains its neutral backing; iOS uses the material's own contrast.
+            effectView.contentView.backgroundColor = ChidoriMenuConfiguration.backgroundColor
+                .withAlphaComponent(MenuLayout.glassBackingOpacity)
             backgroundView.addSubview(effectView)
             glassEffectView = effectView
+            self.glassEffect = glassEffect
 
-            shadowView.backgroundColor = ChidoriMenuConfiguration.backgroundColor.withAlphaComponent(0.35)
+            shadowView.backgroundColor = .clear
             backgroundView.backgroundColor = .clear
         }
+        chromeContentView.addSubview(tableView)
+        view.setNeedsLayout()
     }
+
+    var animatesGlassMaterial: Bool {
+        glassEffectView != nil && !UIAccessibility.isReduceMotionEnabled
+    }
+
+    /// Animate glass through its effect so UIKit can materialize its edges and backdrop.
+    /// Fading the whole ancestor instead flattens the material into a translucent card.
+    func setTransitionVisible(_ visible: Bool, animatingGlass: Bool) {
+        let alpha: CGFloat = visible ? 1 : 0
+        if animatingGlass, let glassEffectView {
+            view.alpha = 1
+            glassEffectView.effect = visible ? glassEffect : nil
+            glassEffectView.contentView.backgroundColor = ChidoriMenuConfiguration.backgroundColor
+                .withAlphaComponent(MenuLayout.glassBackingOpacity * alpha)
+            backgroundView.layer.borderColor = UIColor.label.withAlphaComponent(0.14 * alpha)
+                .resolvedColor(with: traitCollection).cgColor
+            tableView.alpha = alpha
+            shadowView.alpha = alpha
+        } else {
+            view.alpha = alpha
+        }
+    }
+
+    #if !targetEnvironment(macCatalyst)
+        @available(iOS 26.0, *)
+        var swiftUIGlassHost: MenuGlassHostingController? {
+            swiftUIGlassController as? MenuGlassHostingController
+        }
+    #endif
 }
 
 public extension UIViewController {

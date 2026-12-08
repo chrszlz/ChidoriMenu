@@ -10,7 +10,10 @@ import UIKit
 extension ChidoriMenu {
     @objc func panned(panGestureRecognizer: UIPanGestureRecognizer) {
         let offsetInTableView = panGestureRecognizer.location(in: tableView)
-        guard let indexPath = tableView.indexPathForRow(at: offsetInTableView) else {
+        guard let indexPath = tableView.indexPathForRow(at: offsetInTableView),
+              item(at: indexPath)?.isDisabled == false,
+              panGestureRecognizer.state != .cancelled,
+              panGestureRecognizer.state != .failed else {
             // If we pan outside the table and there's a cell selected, unselect it
             for indexPath in tableView.indexPathsForSelectedRows ?? [] {
                 tableView.deselectRow(at: indexPath, animated: false)

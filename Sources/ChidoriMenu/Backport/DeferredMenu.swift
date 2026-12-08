@@ -8,11 +8,11 @@
 import Foundation
 import UIKit
 
-// it does not actually supports caching & async update
+/// Legacy synchronous menu factory. For async children use `ChidoriDeferredMenu`;
+/// for a live root menu prefer `present(menuProvider:)`.
 public class DeferredMenu: UIMenu {
     var menuProvider: () -> UIMenu = { .init() }
 
-    // dont use init, it will crash on sym lookup
 }
 
 public extension DeferredMenu {
